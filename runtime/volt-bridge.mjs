@@ -84,8 +84,20 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     freeNodeIds.push(id);
   };
 
-  const readStr = (ptr, len) => decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+  const readStr = (ptr, len) => {
+    const bufLen = memory.buffer.byteLength;
+    if (ptr < 0 || len < 0 || ptr + len > bufLen) {
+      lastPanic = { code: 1, line: 0, message: `Memory read out of bounds (${ptr}+${len} > ${bufLen})` };
+      throw new Error(lastPanic.message);
+    }
+    return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+  };
   const readLenStr = (ptr) => {
+    const bufLen = memory.buffer.byteLength;
+    if (ptr < 0 || ptr + 4 > bufLen) {
+      lastPanic = { code: 1, line: 0, message: `Memory read out of bounds (${ptr}+4 > ${bufLen})` };
+      throw new Error(lastPanic.message);
+    }
     const len = new DataView(memory.buffer).getInt32(ptr, true);
     return readStr(ptr + 4, len);
   };
@@ -130,71 +142,96 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
 
   const flushDom = () => {
     const q = domQueue;
+    const cmdLen = typeof exports.__volt_get_cmd_len === 'function' ? exports.__volt_get_cmd_len() : 0;
+    const cmdBase = cmdLen > 0 ? exports.__volt_get_cmd_buf() : 0;
+    const dv = cmdLen > 0 ? new DataView(memory.buffer, cmdBase, cmdLen) : null;
+
+    // Pre-validate all binary DOM attribute writes before mutating any DOM node
+    if (dv) {
+      let vPos = 0;
+      while (vPos < cmdLen) {
+        const op = dv.getUint8(vPos);
+        const slotId = dv.getInt32(vPos + 1, true);
+        if (op === 4) { // SET_ATTR_STR
+          const s = attrSlots[slotId];
+          if (s) {
+            const val = readLenStr(dv.getInt32(vPos + 5, true));
+            assertSafeAttr(s.key, val);
+          }
+          vPos += 9;
+        } else if (op === 5) { // SET_ATTR_I32
+          const s = attrSlots[slotId];
+          if (s) assertSafeAttr(s.key, String(dv.getInt32(vPos + 5, true)));
+          vPos += 9;
+        } else if (op === 2) {
+          vPos += 13;
+        } else if (op === 1 || op === 3 || op === 6) {
+          vPos += 9;
+        } else {
+          break;
+        }
+      }
+    }
+
     domQueue = [];
     buffering = false;
     for (let i = 0; i < q.length; i++) q[i]();
-    if (typeof exports.__volt_get_cmd_len === 'function') {
-      const len = exports.__volt_get_cmd_len();
-      if (len > 0) {
-        const base = exports.__volt_get_cmd_buf();
-        const dv = new DataView(memory.buffer, base, len);
-        let pos = 0;
-        while (pos < len) {
-          const op = dv.getUint8(pos);
-          const slotId = dv.getInt32(pos + 1, true);
-          if (op === 1) { // SET_TEXT_I32
-            const node = slots[slotId];
-            if (node) node.nodeValue = String(dv.getInt32(pos + 5, true));
-            pos += 9;
-          } else if (op === 2) { // SET_TEXT_F64
-            const node = slots[slotId];
-            if (node) node.nodeValue = Number(dv.getFloat64(pos + 5, true).toFixed(4)).toString();
-            pos += 13;
-          } else if (op === 3) { // SET_TEXT_STR
-            const node = slots[slotId];
-            if (node) node.nodeValue = readLenStr(dv.getInt32(pos + 5, true));
-            pos += 9;
-          } else if (op === 4) { // SET_ATTR_STR
-            const s = attrSlots[slotId];
-            if (s) {
-              const val = readLenStr(dv.getInt32(pos + 5, true));
-              assertSafeAttr(s.key, val);
-              if (s.key === 'value' && 'value' in s.el) {
-                if (s.el.value !== val) s.el.value = val;
-              } else {
-                s.el.setAttribute(s.key, val);
-              }
+    if (dv) {
+      let pos = 0;
+      while (pos < cmdLen) {
+        const op = dv.getUint8(pos);
+        const slotId = dv.getInt32(pos + 1, true);
+        if (op === 1) { // SET_TEXT_I32
+          const node = slots[slotId];
+          if (node) node.nodeValue = String(dv.getInt32(pos + 5, true));
+          pos += 9;
+        } else if (op === 2) { // SET_TEXT_F64
+          const node = slots[slotId];
+          if (node) node.nodeValue = Number(dv.getFloat64(pos + 5, true).toFixed(4)).toString();
+          pos += 13;
+        } else if (op === 3) { // SET_TEXT_STR
+          const node = slots[slotId];
+          if (node) node.nodeValue = readLenStr(dv.getInt32(pos + 5, true));
+          pos += 9;
+        } else if (op === 4) { // SET_ATTR_STR
+          const s = attrSlots[slotId];
+          if (s) {
+            const val = readLenStr(dv.getInt32(pos + 5, true));
+            if (s.key === 'value' && 'value' in s.el) {
+              if (s.el.value !== val) s.el.value = val;
+            } else {
+              s.el.setAttribute(s.key, val);
             }
-            pos += 9;
-          } else if (op === 5) { // SET_ATTR_I32
-            const s = attrSlots[slotId];
-            const val = dv.getInt32(pos + 5, true);
-            if (s) {
-              if (s.key === 'disabled' || s.key === 'checked') s.el[s.key] = Boolean(val);
-              else s.el.setAttribute(s.key, String(val));
-            }
-            pos += 9;
-          } else if (op === 6) { // SET_IF
-            const s = ifSlots[slotId];
-            const show = Boolean(dv.getInt32(pos + 5, true));
-            if (s && show !== s.visible) {
-              s.visible = show;
-              const target = s.detached || s.wrapper;
-              if (!show) {
-                if (!s.anchor.parentNode && target.parentNode) target.parentNode.insertBefore(s.anchor, target);
-                if (target.parentNode) target.parentNode.removeChild(target);
-              } else if (s.anchor.parentNode) {
-                s.anchor.parentNode.insertBefore(target, s.anchor.nextSibling);
-                s.anchor.parentNode.removeChild(s.anchor);
-              }
-            }
-            pos += 9;
-          } else {
-            break;
           }
+          pos += 9;
+        } else if (op === 5) { // SET_ATTR_I32
+          const s = attrSlots[slotId];
+          const val = dv.getInt32(pos + 5, true);
+          if (s) {
+            if (s.key === 'disabled' || s.key === 'checked') s.el[s.key] = Boolean(val);
+            else s.el.setAttribute(s.key, String(val));
+          }
+          pos += 9;
+        } else if (op === 6) { // SET_IF
+          const s = ifSlots[slotId];
+          const show = Boolean(dv.getInt32(pos + 5, true));
+          if (s && show !== s.visible) {
+            s.visible = show;
+            const target = s.detached || s.wrapper;
+            if (!show) {
+              if (!s.anchor.parentNode && target.parentNode) target.parentNode.insertBefore(s.anchor, target);
+              if (target.parentNode) target.parentNode.removeChild(target);
+            } else if (s.anchor.parentNode) {
+              s.anchor.parentNode.insertBefore(target, s.anchor.nextSibling);
+              s.anchor.parentNode.removeChild(s.anchor);
+            }
+          }
+          pos += 9;
+        } else {
+          break;
         }
-        exports.__volt_reset_cmd_buf();
       }
+      exports.__volt_reset_cmd_buf();
     }
   };
 
@@ -210,7 +247,8 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     const fromBase = exports.__volt_get_from_base();
     const heapPtr = exports.__volt_get_heap_ptr();
     const used = heapPtr - fromBase;
-    if (used >= 16384 && used < 32768) {
+    const semiSize = typeof exports.__volt_get_semi_size === 'function' ? exports.__volt_get_semi_size() : 32768;
+    if (used >= semiSize / 2) {
       exports.__volt_gc();
     }
   };
@@ -269,8 +307,50 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
 
   const fnIdxToName = new Map();
 
-  const BLOCKED_TAGS = new Set(['script', 'iframe', 'object', 'embed', 'base']);
-  const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction']);
+  const BLOCKED_TAGS = new Set([
+    'script', 'iframe', 'object', 'embed', 'base',
+    'meta', 'link', 'style', 'template', 'foreignobject',
+    'applet', 'frame', 'frameset'
+  ]);
+  const URL_ATTRS = new Set([
+    'href', 'src', 'action', 'formaction',
+    'xlink:href', 'data', 'poster', 'cite', 'background',
+    'srcset', 'ping'
+  ]);
+  const SAFE_BOOL_PROPS = new Set([
+    'checked', 'disabled', 'selected', 'readOnly', 'readonly',
+    'required', 'multiple', 'hidden', 'open', 'value'
+  ]);
+
+  const decodeCssEscapes = (css) =>
+    String(css).replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    });
+
+  const assertSafeCss = (rawCss) => {
+    const decoded = decodeCssEscapes(rawCss);
+    const normCss = decoded.replace(/[\x00-\x20\x7f]+/g, '');
+    if (
+      /url\s*\(\s*['"]?\s*(?:javascript|vbscript):/i.test(decoded) ||
+      /url\(['"]?(?:javascript|vbscript):/i.test(normCss) ||
+      /@import\b/i.test(decoded) ||
+      /expression\s*\(/i.test(decoded) ||
+      /\bbehavior\s*:/i.test(decoded)
+    ) {
+      lastPanic = { code: 6, line: 0, message: 'Security policy blocked unsafe directive or URL in style' };
+      throw new Error(lastPanic.message);
+    }
+    const urlRe = /url\s*\(\s*['"]?([^)'"]+)['"]?\s*\)/gi;
+    let m;
+    while ((m = urlRe.exec(decoded)) !== null) {
+      const target = m[1].trim();
+      if (/^(?:https?:)?\/\//i.test(target) && !isNetworkAllowed(target)) {
+        lastPanic = { code: 6, line: 0, message: `Security policy blocked external CSS URL '${target}'` };
+        throw new Error(lastPanic.message);
+      }
+    }
+  };
 
   const assertSafeTag = (tag) => {
     if (BLOCKED_TAGS.has(tag.toLowerCase())) {
@@ -281,12 +361,19 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
 
   const assertSafeAttr = (key, val) => {
     const k = key.toLowerCase();
-    if (k.startsWith('on')) {
+    if (k.startsWith('on') || k === 'srcdoc') {
       lastPanic = { code: 6, line: 0, message: `Security policy blocked unsafe attribute '${key}'` };
       throw new Error(lastPanic.message);
     }
-    if (URL_ATTRS.has(k) && /^\s*javascript:/i.test(String(val))) {
-      lastPanic = { code: 6, line: 0, message: `Security policy blocked javascript: URL in '${key}'` };
+    if (k === 'style') {
+      assertSafeCss(val);
+      return;
+    }
+    const normalizedVal = String(val).replace(/[\x00-\x20\x7f]+/g, '');
+    const schemeMatch = URL_ATTRS.has(k) && normalizedVal.match(/^(?:(javascript|vbscript):|(data:text\/html|data:image\/svg\+xml)[,;])/i);
+    if (schemeMatch) {
+      const scheme = (schemeMatch[1] || schemeMatch[2]).toLowerCase();
+      lastPanic = { code: 6, line: 0, message: `Security policy blocked ${scheme}: URL in '${key}'` };
       throw new Error(lastPanic.message);
     }
   };
@@ -470,6 +557,10 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     set_prop_bool(elId, kPtr, kLen, val) {
       const el = nodes[elId];
       const key = readStr(kPtr, kLen);
+      if (!SAFE_BOOL_PROPS.has(key)) {
+        lastPanic = { code: 6, line: 0, message: `Security policy blocked unsafe boolean property '${key}'` };
+        throw new Error(lastPanic.message);
+      }
       enqueue(() => { if (el) el[key] = Boolean(val); });
     },
     on_change_arg(elId, fnIdx, arg0) {
@@ -508,10 +599,7 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     },
     inject_style(ptr, len) {
       const rawCss = readStr(ptr, len);
-      if (/url\s*\(\s*['"]?\s*javascript:/i.test(rawCss)) {
-        lastPanic = { code: 6, line: 0, message: 'Security policy blocked javascript: URL in style' };
-        throw new Error(lastPanic.message);
-      }
+      assertSafeCss(rawCss);
       const css = rawCss.replace(/position\s*:\s*fixed\b/gi, 'position: relative');
       const styleEl = document.createElement('style');
       if (typeof ShadowRoot !== 'undefined' && rootElement instanceof ShadowRoot) {
@@ -582,7 +670,8 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     },
     load_persist_i32(kPtr, kLen, defVal) {
       if (!allowStorage) return defVal;
-      const key = `volt:${readStr(kPtr, kLen)}`;
+      const prefix = options.storagePrefix ? String(options.storagePrefix) : 'volt:';
+      const key = `${prefix}${readStr(kPtr, kLen)}`;
       try {
         const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : options.storage?.[key];
         return raw !== null && raw !== undefined ? parseInt(raw, 10) : defVal;
@@ -592,7 +681,8 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     },
     save_persist_i32(kPtr, kLen, val) {
       if (!allowStorage) return;
-      const key = `volt:${readStr(kPtr, kLen)}`;
+      const prefix = options.storagePrefix ? String(options.storagePrefix) : 'volt:';
+      const key = `${prefix}${readStr(kPtr, kLen)}`;
       try {
         if (typeof localStorage !== 'undefined') localStorage.setItem(key, String(val));
         else if (options.storage) options.storage[key] = String(val);
@@ -600,7 +690,8 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     },
     load_persist_str(kPtr, kLen, defPtr) {
       if (!allowStorage) return defPtr;
-      const key = `volt:${readStr(kPtr, kLen)}`;
+      const prefix = options.storagePrefix ? String(options.storagePrefix) : 'volt:';
+      const key = `${prefix}${readStr(kPtr, kLen)}`;
       try {
         const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : options.storage?.[key];
         return raw !== null && raw !== undefined ? writeLenStr(raw) : defPtr;
@@ -610,7 +701,8 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     },
     save_persist_str(kPtr, kLen, strPtr) {
       if (!allowStorage) return;
-      const key = `volt:${readStr(kPtr, kLen)}`;
+      const prefix = options.storagePrefix ? String(options.storagePrefix) : 'volt:';
+      const key = `${prefix}${readStr(kPtr, kLen)}`;
       const val = readLenStr(strPtr);
       try {
         if (typeof localStorage !== 'undefined') localStorage.setItem(key, val);
@@ -620,8 +712,9 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     get_persist_version(kPtr, kLen, expectedVer) {
       if (!allowStorage) return expectedVer;
       const rawKey = readStr(kPtr, kLen);
-      const dataKey = `volt:${rawKey}`;
-      const verKey = `volt:${rawKey}:v`;
+      const prefix = options.storagePrefix ? String(options.storagePrefix) : 'volt:';
+      const dataKey = `${prefix}${rawKey}`;
+      const verKey = `${prefix}${rawKey}:v`;
       try {
         const store = typeof localStorage !== 'undefined' ? localStorage : options.storage;
         if (!store) return expectedVer;
@@ -640,12 +733,27 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
       }
     },
     set_timeout(ms, fnIdx) {
+      if (activeTimers >= MAX_TIMERS) {
+        lastPanic = { code: 6, line: 0, message: `Security policy blocked excessive timers (max ${MAX_TIMERS})` };
+        throw new Error(lastPanic.message);
+      }
+      activeTimers++;
+      const delay = Math.max(MIN_TIMER_MS, Number(ms) || 0);
       const name = fnIdxToName.get(fnIdx) || `__fn_${fnIdx}`;
-      setTimeout(() => runTransaction(name, () => exports[`__fn_${fnIdx}`](), []), ms);
+      setTimeout(() => {
+        activeTimers = Math.max(0, activeTimers - 1);
+        runTransaction(name, () => exports[`__fn_${fnIdx}`](), []);
+      }, delay);
     },
     set_interval(ms, fnIdx) {
+      if (activeTimers >= MAX_TIMERS) {
+        lastPanic = { code: 6, line: 0, message: `Security policy blocked excessive timers (max ${MAX_TIMERS})` };
+        throw new Error(lastPanic.message);
+      }
+      activeTimers++;
+      const delay = Math.max(MIN_TIMER_MS, Number(ms) || 0);
       const name = fnIdxToName.get(fnIdx) || `__fn_${fnIdx}`;
-      setInterval(() => runTransaction(name, () => exports[`__fn_${fnIdx}`](), []), ms);
+      setInterval(() => runTransaction(name, () => exports[`__fn_${fnIdx}`](), []), delay);
     },
     fetch_text_cb(urlPtr, fnIdx) {
       const url = readLenStr(urlPtr);
@@ -685,9 +793,20 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     }
   };
 
+  const MAX_TIMERS = options.maxTimers ?? 64;
+  const MAX_WORKERS = options.maxWorkers ?? 8;
+  const MIN_TIMER_MS = options.minTimerMs ?? 10;
+  let activeTimers = 0;
+  let activeWorkers = 0;
+
   function runInWorker(workerFnIdx, args, cbFnIdx) {
+    if (activeWorkers >= MAX_WORKERS) {
+      lastPanic = { code: 6, line: 0, message: `Security policy blocked excessive workers (max ${MAX_WORKERS})` };
+      throw new Error(lastPanic.message);
+    }
     const cbName = fnIdxToName.get(cbFnIdx) || `__fn_${cbFnIdx}`;
     if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined') {
+      activeWorkers++;
       const workerCode = `
         self.onmessage = async (e) => {
           const { wasmBytes, fnIdx, args } = e.data;
@@ -701,6 +820,7 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
       const url = URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' }));
       const w = new Worker(url);
       w.onmessage = (e) => {
+        activeWorkers = Math.max(0, activeWorkers - 1);
         w.terminate();
         URL.revokeObjectURL(url);
         runTransaction(cbName, () => exports[`__fn_${cbFnIdx}`](e.data), [e.data]);
@@ -830,3 +950,9 @@ export async function mountVoltBytes(wasmBytes, rootElement, options = {}) {
     })
   };
 }
+
+// Canonical `numan` aliases alongside legacy `volt` names
+export {
+  mountVolt as mountNuman,
+  mountVoltBytes as mountNumanBytes
+};

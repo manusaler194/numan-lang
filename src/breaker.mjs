@@ -193,22 +193,110 @@ export async function breakVolt(source, opts = {}) {
     return { broken: false, tested: 0, reason: 'No event functions found' };
   }
 
-  const sampleArgs = (fn) =>
-    fn.params.map((p) => {
-      if (p.varType === 'i32') return [0, 1, 5, 10][Math.floor(rng() * 4)];
-      if (p.varType === 'f64') return [0.0, 1.5, 10.0][Math.floor(rng() * 3)];
-      if (p.varType === 'bool') return rng() < 0.5;
-      if (p.varType === 'str') return ['a', 'test', 'hello', ''][Math.floor(rng() * 4)];
-      return 0;
-    });
+  const I32_POOL = [0, 1, -1, 5, 10, 100, -100, 2147483647, -2147483648];
+  const F64_POOL = [0.0, -0.0, 1.5, -1.5, 10.0, 1e6, -1e6];
+  const STR_POOL = ['', 'a', 'hello', '0', '-1', '<script>alert(1)</script>', 'x'.repeat(64)];
+
+  const sampleParam = (p) => {
+    if (p.varType === 'i32') return I32_POOL[Math.floor(rng() * I32_POOL.length)];
+    if (p.varType === 'f64') return F64_POOL[Math.floor(rng() * F64_POOL.length)];
+    if (p.varType === 'bool') return rng() < 0.5;
+    if (p.varType === 'str') return STR_POOL[Math.floor(rng() * STR_POOL.length)];
+    return 0;
+  };
+
+  const sampleArgs = (fn) => fn.params.map((p) => sampleParam(p));
+
+  // Invariant-focused weighting: give 3x weight to functions mutating states referenced in invariants
+  const collectExprVars = (expr, out) => {
+    if (!expr || typeof expr !== 'object') return;
+    if (expr.kind === 'Var' && expr.name) out.add(expr.name);
+    for (const val of Object.values(expr)) {
+      if (Array.isArray(val)) {
+        for (const item of val) collectExprVars(item, out);
+      } else if (val && typeof val === 'object') {
+        collectExprVars(val, out);
+      }
+    }
+  };
+
+  const invariantStates = new Set();
+  for (const inv of ir.invariants || []) {
+    collectExprVars(inv.expr, invariantStates);
+  }
+
+  const weightedCandidates = [];
+  for (const fn of candidates) {
+    const mutated = ir.fnMutatedStates?.get(fn.name);
+    let touchesInvariant = false;
+    if (mutated && invariantStates.size > 0) {
+      for (const s of mutated) {
+        if (invariantStates.has(s)) {
+          touchesInvariant = true;
+          break;
+        }
+      }
+    }
+    const weight = touchesInvariant ? 3 : 1;
+    for (let w = 0; w < weight; w++) weightedCandidates.push(fn);
+  }
+
+  const pickCandidate = () => weightedCandidates[Math.floor(rng() * weightedCandidates.length)];
+
+  const mutateSequence = (base) => {
+    const seq = base.map((s) => ({ fn: s.fn, args: s.args.slice() }));
+    const op = Math.floor(rng() * 5);
+    if (op === 0 && seq.length < maxSteps) {
+      // Insert a weighted step
+      const fn = pickCandidate();
+      const pos = Math.floor(rng() * (seq.length + 1));
+      seq.splice(pos, 0, { fn: fn.name, args: sampleArgs(fn) });
+    } else if (op === 1 && seq.length > 1) {
+      // Delete a step
+      seq.splice(Math.floor(rng() * seq.length), 1);
+    } else if (op === 2 && seq.length >= 2) {
+      // Swap two steps
+      const i = Math.floor(rng() * seq.length);
+      const j = Math.floor(rng() * seq.length);
+      const tmp = seq[i];
+      seq[i] = seq[j];
+      seq[j] = tmp;
+    } else if (op === 3 && seq.length < maxSteps && seq.length > 0) {
+      // Duplicate a step
+      const idx = Math.floor(rng() * seq.length);
+      seq.splice(idx, 0, { fn: seq[idx].fn, args: seq[idx].args.slice() });
+    } else if (seq.length > 0) {
+      // Mutate an argument to a boundary value
+      const idx = Math.floor(rng() * seq.length);
+      const fnDef = ir.functions.get(seq[idx].fn);
+      if (fnDef && fnDef.params.length > 0) {
+        const pIdx = Math.floor(rng() * fnDef.params.length);
+        seq[idx].args[pIdx] = sampleParam(fnDef.params[pIdx]);
+      } else {
+        const fn = pickCandidate();
+        seq[idx] = { fn: fn.name, args: sampleArgs(fn) };
+      }
+    }
+    return seq;
+  };
+
+  const MAX_CORPUS = 24;
+  const corpus = [];
+  const corpusSigs = new Set();
 
   let tested = 0;
   for (let it = 0; it < iterations; it++) {
-    const len = 1 + Math.floor(rng() * maxSteps);
-    const seq = [];
-    for (let s = 0; s < len; s++) {
-      const fn = candidates[Math.floor(rng() * candidates.length)];
-      seq.push({ fn: fn.name, args: sampleArgs(fn) });
+    let seq;
+    if (corpus.length > 0 && it % 2 === 1) {
+      const parent = corpus[Math.floor(rng() * corpus.length)];
+      seq = mutateSequence(parent);
+    } else {
+      const len = 1 + Math.floor(rng() * maxSteps);
+      seq = [];
+      for (let s = 0; s < len; s++) {
+        const fn = pickCandidate();
+        seq.push({ fn: fn.name, args: sampleArgs(fn) });
+      }
     }
     tested++;
     const res = await runSequence(wasm, ir, seq, {
@@ -216,6 +304,13 @@ export async function breakVolt(source, opts = {}) {
       networkChaos,
       rng
     });
+    if (!res.failed && corpus.length < MAX_CORPUS) {
+      const sig = seq.map((s) => s.fn).join('>');
+      if (!corpusSigs.has(sig)) {
+        corpusSigs.add(sig);
+        corpus.push(seq);
+      }
+    }
     if (res.failed) {
       // Shrink to a minimal failing subsequence (single-step + pair deletion)
       let minimal = seq.slice(0, res.failStepIndex + 1);
@@ -489,3 +584,10 @@ export async function prerenderVoltHtml(wasmBytes) {
   const styleHtml = styles.length > 0 ? `<style>${styles.join('\n')}</style>` : '';
   return styleHtml + nodes[0].children.map(renderNode).join('');
 }
+
+// Canonical `numan` aliases alongside legacy `volt` names
+export {
+  breakVolt as breakNuman,
+  replayVolt as replayNuman,
+  prerenderVoltHtml as prerenderNumanHtml
+};

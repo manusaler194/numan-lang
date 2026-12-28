@@ -75,16 +75,17 @@
 <body>
   <section class="hero">
     <div class="pill">NUMAN v0.4.0 · Zero-Dependency Wasm UI Language</div>
-    <h1><span>Transactional UI.</span><br/>Never broken, always reversible, always auditable.</h1>
+    <h1>Declare what must never happen.<br/><span>NUMAN tries to break it.</span></h1>
     <p class="sub">
-      Declare invariants like <code>total &gt;= 0</code>. Every click runs as an atomic WebAssembly transaction:
-      failures roll back state and DOM byte-for-byte, and <code>numan break</code> hunts bugs before your users do.
+      Write <code>invariant "total &gt;= 0" total &gt;= 0</code>. Every click runs as an atomic WebAssembly transaction:
+      violations roll back state and DOM byte-for-byte, and <code>numan break</code> hunts down the shortest failing
+      sequence with zero tests written.
     </p>
     <div class="cta">
-      <a href="/playground" class="btn primary">Try Playground &amp; numan break</a>
+      <a href="/playground" class="btn primary">Break the Cart in Playground →</a>
       <a href="/tutorial" class="btn">Tour of NUMAN (Tutorial)</a>
-      <a href="/" class="btn">Live Demos &amp; Benchmark</a>
-      <a href="/widget" class="btn">&lt;volt-cart&gt; Web Component</a>
+      <a href="/" class="btn">Live Demos &amp; 3-Col Benchmark</a>
+      <a href="/widget" class="btn">Shadow DOM Web Component</a>
     </div>
     <pre><code>history limit 50
 state total: i32 = 0
@@ -97,7 +98,7 @@ invariant "total >= 0" total >= 0</code></pre>
     </div>
     <div class="box">
       <h3>numan break + Replay</h3>
-      <p>Randomized event search shrinks invariant violations to minimal <code>.voltreplay</code> files that replay deterministically.</p>
+      <p>Guided event search shrinks invariant violations to minimal replay files (<code>.numanreplay</code> / <code>.voltreplay</code>) that reproduce deterministically.</p>
     </div>
     <div class="box">
       <h3>1-Line Undo / Redo</h3>

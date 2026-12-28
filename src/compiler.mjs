@@ -218,3 +218,12 @@ ${toolsJson}
 */
 `;
 }
+
+// Canonical `numan` aliases alongside legacy `volt` names
+export {
+  bundleVoltAst as bundleNumanAst,
+  analyzeVolt as analyzeNuman,
+  compileVolt as compileNuman,
+  compileVoltWithMeta as compileNumanWithMeta,
+  compileVoltProject as compileNumanProject
+};

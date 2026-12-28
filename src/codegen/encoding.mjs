@@ -5,9 +5,11 @@ export const SEC = {
   TYPE: 1,
   IMPORT: 2,
   FUNCTION: 3,
+  TABLE: 4,
   MEMORY: 5,
   GLOBAL: 6,
   EXPORT: 7,
+  ELEMENT: 9,
   CODE: 10,
   DATA: 11
 };
@@ -16,6 +18,7 @@ export const TYPE = {
   I32: 0x7f,
   F64: 0x7c,
   FUNC: 0x60,
+  FUNCREF: 0x70,
   VOID: 0x40
 };
 
@@ -31,6 +34,7 @@ export const OP = {
   BR_IF: 0x0d,
   RETURN: 0x0f,
   CALL: 0x10,
+  CALL_INDIRECT: 0x11,
   DROP: 0x1a,
   LOCAL_GET: 0x20,
   LOCAL_SET: 0x21,
@@ -52,8 +56,10 @@ export const OP = {
   I32_NE: 0x47,
   I32_LT_S: 0x48,
   I32_GT_S: 0x4a,
+  I32_GT_U: 0x4b,
   I32_LE_S: 0x4c,
   I32_GE_S: 0x4e,
+  I32_GE_U: 0x4f,
   F64_EQ: 0x61,
   F64_NE: 0x62,
   F64_LT: 0x63,
@@ -67,7 +73,9 @@ export const OP = {
   I32_REM_S: 0x6f,
   I32_AND: 0x71,
   I32_OR: 0x72,
+  I32_XOR: 0x73,
   I32_SHL: 0x74,
+  I32_SHR_U: 0x76,
   F64_NEG: 0x9a,
   F64_ABS: 0x99,
   F64_SQRT: 0x9f,

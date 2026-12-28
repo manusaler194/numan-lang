@@ -2,13 +2,14 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { analyzeVolt } from '../src/compiler.mjs';
+import { formatNuman, fixNuman } from '../src/format.mjs';
 
 const VOLT_KEYWORDS = [
-  'state', 'fn', 'component', 'struct', 'enum', 'match', 'view',
+  'state', 'fn', 'async', 'await', 'component', 'struct', 'enum', 'match', 'view',
   'invariant', 'history', 'limit', 'no_history', 'widget', 'uses',
   'style', 'extern', 'import', 'from', 'persist', 'migrate', 'as', 'version',
-  'budget', 'test', 'assert', 'agent', 'action', 'worker', 'spawn', 'then', 'key',
-  'let', 'if', 'else', 'while', 'for', 'in', 'return',
+  'budget', 'test', 'assert', 'agent', 'action', 'confirm', 'worker', 'spawn', 'then', 'key',
+  'preview', 'shared', 'let', 'if', 'else', 'while', 'for', 'in', 'return',
   'i32', 'f64', 'bool', 'str', 'List', 'Map', 'Option', 'Result'
 ];
 
@@ -89,7 +90,10 @@ export function createLspSession(emit = () => {}) {
             completionProvider: { triggerCharacters: ['.', ':'] },
             definitionProvider: true,
             hoverProvider: true,
-            renameProvider: true
+            renameProvider: true,
+            documentFormattingProvider: true,
+            codeActionProvider: true,
+            documentSymbolProvider: true
           },
           serverInfo: { name: 'numan-lsp', version: '0.4.0' }
         }
@@ -187,6 +191,105 @@ export function createLspSession(emit = () => {}) {
         }
       }
       return { jsonrpc: '2.0', id: msg.id, result: { changes: { [textDocument.uri]: edits } } };
+    }
+
+    if (msg.method === 'textDocument/formatting') {
+      const uri = msg.params?.textDocument?.uri;
+      const doc = docs.get(uri);
+      if (!doc) return { jsonrpc: '2.0', id: msg.id, result: [] };
+      const formatted = formatNuman(doc.text);
+      if (formatted === doc.text) {
+        return { jsonrpc: '2.0', id: msg.id, result: [] };
+      }
+      const lines = doc.text.split(/\r?\n/);
+      const lastLine = Math.max(0, lines.length - 1);
+      const lastChar = (lines[lastLine] || '').length;
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: [
+          {
+            range: {
+              start: { line: 0, character: 0 },
+              end: { line: lastLine, character: lastChar }
+            },
+            newText: formatted
+          }
+        ]
+      };
+    }
+
+    if (msg.method === 'textDocument/codeAction') {
+      const uri = msg.params?.textDocument?.uri;
+      const doc = docs.get(uri);
+      if (!doc) return { jsonrpc: '2.0', id: msg.id, result: [] };
+      const { code, fixes } = fixNuman(doc.text);
+      if (code === doc.text || fixes.length === 0) {
+        return { jsonrpc: '2.0', id: msg.id, result: [] };
+      }
+      const lines = doc.text.split(/\r?\n/);
+      const lastLine = Math.max(0, lines.length - 1);
+      const lastChar = (lines[lastLine] || '').length;
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: [
+          {
+            title: fixes.length === 1 ? fixes[0].title : `NUMAN: Apply ${fixes.length} quick fixes`,
+            kind: 'quickfix',
+            edit: {
+              changes: {
+                [uri]: [
+                  {
+                    range: {
+                      start: { line: 0, character: 0 },
+                      end: { line: lastLine, character: lastChar }
+                    },
+                    newText: code
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      };
+    }
+
+    if (msg.method === 'textDocument/documentSymbol') {
+      const uri = msg.params?.textDocument?.uri;
+      const doc = docs.get(uri);
+      if (!doc) return { jsonrpc: '2.0', id: msg.id, result: [] };
+      const lines = doc.text.split(/\r?\n/);
+      const symbols = [];
+      const addSym = (name, kind, line0, col0, len) => {
+        const range = {
+          start: { line: line0, character: col0 },
+          end: { line: line0, character: col0 + len }
+        };
+        symbols.push({ name, kind, range, selectionRange: range });
+      };
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        let m;
+        if ((m = line.match(/^\s*(?:shared\s+)?state\s+([A-Za-z_]\w*)/))) {
+          addSym(m[1], 13, i, line.indexOf(m[1]), m[1].length); // Variable
+        } else if ((m = line.match(/^\s*(?:async\s+|worker\s+|extern\s+)?fn\s+([A-Za-z_]\w*)/))) {
+          if (!m[1].startsWith('__')) {
+            addSym(m[1], 12, i, line.indexOf(m[1]), m[1].length); // Function
+          }
+        } else if ((m = line.match(/^\s*struct\s+([A-Za-z_]\w*)/))) {
+          addSym(m[1], 23, i, line.indexOf(m[1]), m[1].length); // Struct
+        } else if ((m = line.match(/^\s*enum\s+([A-Za-z_]\w*)/))) {
+          addSym(m[1], 10, i, line.indexOf(m[1]), m[1].length); // Enum
+        } else if ((m = line.match(/^\s*component\s+([A-Za-z_]\w*)/))) {
+          addSym(m[1], 5, i, line.indexOf(m[1]), m[1].length); // Class
+        } else if ((m = line.match(/^\s*invariant\s+"([^"]*)"/))) {
+          addSym(`invariant "${m[1]}"`, 14, i, line.indexOf('invariant'), 'invariant'.length); // Constant
+        } else if ((m = line.match(/^\s*view\b/))) {
+          addSym('view', 6, i, line.indexOf('view'), 'view'.length); // Method
+        }
+      }
+      return { jsonrpc: '2.0', id: msg.id, result: symbols };
     }
 
     if (msg.id !== undefined) {

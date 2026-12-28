@@ -30,8 +30,16 @@ const server = http.createServer((req, res) => {
     cleanUrl === '/tutorial' ? '/examples/tutorial.html' :
     cleanUrl === '/widget' ? '/examples/widget.html' :
     cleanUrl;
-  const filePath = path.join(ROOT, urlPath);
-  if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  const filePath = path.resolve(ROOT, '.' + urlPath);
+  const rel = path.relative(ROOT, filePath);
+  const hasHiddenSegment = rel.split(/[\\/]/).some((seg) => seg.startsWith('.'));
+  if (
+    rel.startsWith('..') ||
+    path.isAbsolute(rel) ||
+    hasHiddenSegment ||
+    !fs.existsSync(filePath) ||
+    fs.statSync(filePath).isDirectory()
+  ) {
     res.writeHead(404);
     res.end('Not found');
     return;
@@ -41,7 +49,7 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(filePath).pipe(res);
 });
 
-server.listen(4321, () => {
+server.listen(4321, '127.0.0.1', () => {
   console.log(
     `NUMAN v0.4 server at http://localhost:4321 (landing: /landing | playground: /playground | counter=${counterWasm.length}B, todo=${todoWasm.length}B, cart=${cartWasm.length}B)`
   );

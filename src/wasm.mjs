@@ -1,10 +1,23 @@
 import { VoltError } from './lexer.mjs';
-import { isListType, listElemType, isMapType, mapTypes, isOptionType, optionInnerType, isResultType, resultTypes } from './analyzer.mjs';
+import { isListType, listElemType, isMapType, mapTypes, isOptionType, optionInnerType, isResultType, resultTypes, isFnType, parseFnType } from './types.mjs';
+import {
+  emitAllocBody, emitStrConcatBody, emitStrEqBody,
+  emitListNewBody, emitListPushBody, emitListRemoveBody,
+  emitBoundsCheckBody, emitHashI32Body, emitHashStrBody,
+  emitMapFindBody, emitMapNewBody, emitMapClearBody, emitMapSetBody
+} from './codegen/memory.mjs';
+import {
+  emitGcCopyStrBody, emitGcCopyStructBody, emitGcCopyListBody,
+  emitGcCopyMapBody, emitGcRunBody
+} from './codegen/gc.mjs';
 import {
   MAGIC, VERSION, SEC, TYPE, OP, CMD,
   wasmType, encodeULEB128, encodeSLEB128, encodeF64, encodeString, makeSection, makeBody, align8
 } from './codegen/encoding.mjs';
 import { buildWasmImports } from './codegen/imports.mjs';
+import { createExprEmitter } from './codegen/expr.mjs';
+import { createStmtEmitter } from './codegen/stmt.mjs';
+import { createDomEmitter } from './codegen/dom.mjs';
 
 /**
  * Emits a valid WebAssembly binary (.wasm) from an analyzed Volt program.
@@ -61,6 +74,31 @@ export function emitWasm(ir) {
   const cmdPtrGlobalIdx = stateList.length + 8;
   const cmdModeGlobalIdx = stateList.length + 9;
 
+  // Typed shadow-root globals for intra-event GC safepoints in loops
+  const hasLoopStmt = (stmts) => {
+    if (!Array.isArray(stmts)) return false;
+    for (const s of stmts) {
+      if (s.kind === 'While' || s.kind === 'ForStmt') return true;
+      if (hasLoopStmt(s.thenBranch) || hasLoopStmt(s.elseBranch) || hasLoopStmt(s.body)) return true;
+    }
+    return false;
+  };
+  const gcSafepointRoots = [];
+  const safepointGlobalByFnLocal = new Map();
+  let nextSafepointGlobalIdx = stateList.length + 10;
+  for (const [fnName, fn] of ir.functions.entries()) {
+    if (!hasLoopStmt(fn.body)) continue;
+    const fLocals = ir.fnLocalsMap.get(fnName);
+    if (!fLocals) continue;
+    for (const l of fLocals.values()) {
+      if (l.varType === 'str' || ir.structs.has(l.varType) || isListType(l.varType) || isMapType(l.varType)) {
+        const gIdx = nextSafepointGlobalIdx++;
+        gcSafepointRoots.push({ varType: l.varType, globalIdx: gIdx });
+        safepointGlobalByFnLocal.set(`${fnName}:${l.idx}`, gIdx);
+      }
+    }
+  }
+
   const numImports = imports.length;
   const structNames = Array.from(ir.structs.keys());
 
@@ -76,8 +114,46 @@ export function emitWasm(ir) {
   const FN_LIST_REM8 = nextFn++;
   const FN_BOUNDS_CHECK = nextFn++;
   const FN_GC_COPY_STR = nextFn++;
-  const FN_MAP_FIND_I32 = nextFn++;
-  const FN_MAP_FIND_STR = nextFn++;
+
+  // Detect whether program actually uses Map<K, V> to tree-shake Map runtime helpers
+  const usesMaps = (() => {
+    for (const st of stateList) {
+      if (isMapType(st.varType)) return true;
+    }
+    const scanNode = (node) => {
+      if (!node || typeof node !== 'object') return false;
+      if (node.kind === 'MapLit') return true;
+      if (typeof node.varType === 'string' && isMapType(node.varType)) return true;
+      if (typeof node.objectType === 'string' && isMapType(node.objectType)) return true;
+      for (const v of Object.values(node)) {
+        if (Array.isArray(v)) {
+          for (const it of v) if (scanNode(it)) return true;
+        } else if (v && typeof v === 'object') {
+          if (scanNode(v)) return true;
+        }
+      }
+      return false;
+    };
+    for (const fn of ir.functions.values()) {
+      if (fn.params.some((p) => isMapType(p.varType))) return true;
+      if (scanNode(fn.body)) return true;
+    }
+    for (const t of ir.tests || []) {
+      if (scanNode(t.body)) return true;
+    }
+    return false;
+  })();
+
+  const FN_MAP_FIND_I32 = usesMaps ? nextFn++ : -1;
+  const FN_MAP_FIND_STR = usesMaps ? nextFn++ : -1;
+  const FN_HASH_I32 = usesMaps ? nextFn++ : -1;
+  const FN_HASH_STR = usesMaps ? nextFn++ : -1;
+  const FN_MAP_NEW = usesMaps ? nextFn++ : -1;
+  const FN_MAP_CLEAR = usesMaps ? nextFn++ : -1;
+  const FN_MAP_SET_I32_4 = usesMaps ? nextFn++ : -1;
+  const FN_MAP_SET_I32_8 = usesMaps ? nextFn++ : -1;
+  const FN_MAP_SET_STR_4 = usesMaps ? nextFn++ : -1;
+  const FN_MAP_SET_STR_8 = usesMaps ? nextFn++ : -1;
 
   const gcCopyStructFnIndex = new Map();
   for (const sName of structNames) {
@@ -98,10 +174,12 @@ export function emitWasm(ir) {
   for (const st of stateList) {
     if (isListType(st.varType)) registerListGc(st.varType);
     if (isMapType(st.varType)) {
-      const [kT, vT] = mapTypes(st.varType);
-      registerListGc(`List<${kT}>`);
-      registerListGc(`List<${vT}>`);
+      const [, vT] = mapTypes(st.varType);
+      if (isListType(vT)) registerListGc(vT);
     }
+  }
+  for (const r of gcSafepointRoots) {
+    if (isListType(r.varType)) registerListGc(r.varType);
   }
   for (const stDef of ir.structs.values()) {
     for (const f of stDef.fields.values()) {
@@ -134,6 +212,7 @@ export function emitWasm(ir) {
   const FN_GET_CMD_LEN = nextFn++;
   const FN_RESET_CMD_BUF = nextFn++;
   const FN_SET_CMD_MODE = nextFn++;
+  const FN_GET_SEMI_SIZE = nextFn++;
 
   const syncSlotBase = nextFn;
   const syncSlotFnIndex = (slotId) => syncSlotBase + slotId;
@@ -141,9 +220,32 @@ export function emitWasm(ir) {
 
   const userFnNames = Array.from(ir.functions.keys());
   const userFnIndex = new Map();
-  for (const name of userFnNames) {
+  const tableSlotMap = new Map();
+  for (let i = 0; i < userFnNames.length; i++) {
+    const name = userFnNames[i];
     userFnIndex.set(name, nextFn++);
+    tableSlotMap.set(name, i);
   }
+  const usesIndirectCalls = (() => {
+    const scan = (node) => {
+      if (!node || typeof node !== 'object') return false;
+      if (node.isIndirectCall || node.isFnRef || node.synthesizedFnName) return true;
+      if (typeof node.varType === 'string' && isFnType(node.varType)) return true;
+      for (const v of Object.values(node)) {
+        if (Array.isArray(v)) {
+          for (const it of v) if (scan(it)) return true;
+        } else if (v && typeof v === 'object') {
+          if (scan(v)) return true;
+        }
+      }
+      return false;
+    };
+    for (const fn of ir.functions.values()) {
+      if (fn.params.some((p) => isFnType(p.varType)) || isFnType(fn.returnType)) return true;
+      if (scan(fn.body)) return true;
+    }
+    return false;
+  })();
   const testBaseIdx = nextFn;
   nextFn += (ir.tests || []).length;
   const initFnIndex = nextFn++;
@@ -163,10 +265,22 @@ export function emitWasm(ir) {
     internType([TYPE.I32, TYPE.I32], []),         // FN_LIST_REM4
     internType([TYPE.I32, TYPE.I32], []),         // FN_LIST_REM8
     internType([TYPE.I32, TYPE.I32, TYPE.I32], []), // FN_BOUNDS_CHECK(idx, len, line)
-    i32ToI32TypeIdx,                              // FN_GC_COPY_STR
-    internType([TYPE.I32, TYPE.I32], [TYPE.I32]), // FN_MAP_FIND_I32(mapHdr, key) -> idx|-1
-    internType([TYPE.I32, TYPE.I32], [TYPE.I32])  // FN_MAP_FIND_STR(mapHdr, keyPtr) -> idx|-1
+    i32ToI32TypeIdx                               // FN_GC_COPY_STR
   ];
+  if (usesMaps) {
+    definedFnTypeIndices.push(
+      internType([TYPE.I32, TYPE.I32], [TYPE.I32]),   // FN_MAP_FIND_I32
+      internType([TYPE.I32, TYPE.I32], [TYPE.I32]),   // FN_MAP_FIND_STR
+      i32ToI32TypeIdx,                                // FN_HASH_I32
+      i32ToI32TypeIdx,                                // FN_HASH_STR
+      i32ToI32TypeIdx,                                // FN_MAP_NEW
+      i32ToVoidTypeIdx,                               // FN_MAP_CLEAR
+      internType([TYPE.I32, TYPE.I32, TYPE.I32], []), // FN_MAP_SET_I32_4
+      internType([TYPE.I32, TYPE.I32, TYPE.F64], []), // FN_MAP_SET_I32_8
+      internType([TYPE.I32, TYPE.I32, TYPE.I32], []), // FN_MAP_SET_STR_4
+      internType([TYPE.I32, TYPE.I32, TYPE.F64], [])  // FN_MAP_SET_STR_8
+    );
+  }
 
   for (let i = 0; i < structNames.length; i++) definedFnTypeIndices.push(i32ToI32TypeIdx);
   for (let i = 0; i < gcListTypes.length; i++) definedFnTypeIndices.push(i32ToI32TypeIdx);
@@ -189,7 +303,8 @@ export function emitWasm(ir) {
     voidToI32TypeIdx, // FN_GET_CMD_BUF
     voidToI32TypeIdx, // FN_GET_CMD_LEN
     voidTypeIdx,      // FN_RESET_CMD_BUF
-    i32ToVoidTypeIdx  // FN_SET_CMD_MODE
+    i32ToVoidTypeIdx, // FN_SET_CMD_MODE
+    voidToI32TypeIdx  // FN_GET_SEMI_SIZE
   );
 
   for (let i = 0; i < ir.slots.length; i++) definedFnTypeIndices.push(voidTypeIdx);
@@ -202,413 +317,14 @@ export function emitWasm(ir) {
   for (let i = 0; i < (ir.tests || []).length; i++) definedFnTypeIndices.push(voidTypeIdx);
   definedFnTypeIndices.push(i32ToVoidTypeIdx); // initFn
 
-  const emitExpr = (expr, locals, out) => {
-    switch (expr.kind) {
-      case 'IntLit':
-        out.push(OP.I32_CONST, ...encodeSLEB128(expr.value));
-        break;
-      case 'FloatLit':
-        out.push(OP.F64_CONST, ...encodeF64(expr.value));
-        break;
-      case 'BoolLit':
-        out.push(OP.I32_CONST, ...encodeSLEB128(expr.value ? 1 : 0));
-        break;
-      case 'StrLit':
-        out.push(OP.I32_CONST, ...encodeSLEB128(expr.strRef.offset));
-        break;
-      case 'MapLit': {
-        const [kT, vT] = mapTypes(expr.inferredType);
-        out.push(OP.I32_CONST, 8, OP.CALL, ...encodeULEB128(FN_ALLOC));
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        out.push(OP.I32_CONST, 8, OP.I32_CONST, 4, OP.CALL, ...encodeULEB128(FN_LIST_NEW));
-        out.push(OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 4, OP.I32_ADD);
-        out.push(OP.I32_CONST, 8, OP.I32_CONST, vT === 'f64' ? 8 : 4, OP.CALL, ...encodeULEB128(FN_LIST_NEW));
-        out.push(OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        break;
-      }
-      case 'ListLit': {
-        const isF64 = expr.elemType === 'f64';
-        const cap = Math.max(8, expr.items.length * 2);
-        out.push(OP.I32_CONST, ...encodeSLEB128(cap), OP.I32_CONST, isF64 ? 8 : 4, OP.CALL, ...encodeULEB128(FN_LIST_NEW));
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-        for (const it of expr.items) {
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-          emitExpr(it, locals, out);
-          out.push(OP.CALL, ...encodeULEB128(isF64 ? FN_LIST_PUSH8 : FN_LIST_PUSH4));
-        }
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        break;
-      }
-      case 'InterpExpr': {
-        emitExpr(expr.expr, locals, out);
-        if (expr.innerType === 'i32') out.push(OP.CALL, 32);
-        else if (expr.innerType === 'f64') out.push(OP.CALL, 33);
-        else if (expr.innerType === 'bool') out.push(OP.CALL, 34);
-        break;
-      }
-      case 'OptionSome':
-      case 'ResultOk': {
-        out.push(OP.I32_CONST, 16, OP.CALL, ...encodeULEB128(FN_ALLOC));
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 0, OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 8, OP.I32_ADD);
-        emitExpr(expr.expr, locals, out);
-        const valT = expr.kind === 'OptionSome' ? expr.innerType : expr.okType;
-        if (valT === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-        else out.push(OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        break;
-      }
-      case 'OptionNone': {
-        out.push(OP.I32_CONST, 16, OP.CALL, ...encodeULEB128(FN_ALLOC));
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 1, OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        break;
-      }
-      case 'ResultErr': {
-        out.push(OP.I32_CONST, 16, OP.CALL, ...encodeULEB128(FN_ALLOC));
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 1, OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 8, OP.I32_ADD);
-        emitExpr(expr.expr, locals, out);
-        if (expr.errType === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-        else out.push(OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        break;
-      }
-      case 'IfExpr': {
-        emitExpr(expr.cond, locals, out);
-        out.push(OP.IF, wasmType(expr.inferredType));
-        emitExpr(expr.thenExpr, locals, out);
-        out.push(OP.ELSE);
-        emitExpr(expr.elseExpr, locals, out);
-        out.push(OP.END);
-        break;
-      }
-      case 'MatchExpr': {
-        const resT = wasmType(expr.inferredType);
-        if (expr.matchKind === 'option' || expr.matchKind === 'result') {
-          emitExpr(expr.subject, locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-          const arm0 = expr.arms.find((a) => a.tag === 0);
-          const arm1 = expr.arms.find((a) => a.tag === 1);
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_LOAD, 0x02, 0x00, OP.I32_EQZ);
-          out.push(OP.IF, resT);
-          if (arm0.bindLocalIdx !== undefined) {
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 8, OP.I32_ADD);
-            if (arm0.bindType === 'f64') out.push(OP.F64_LOAD, 0x03, 0x00);
-            else out.push(OP.I32_LOAD, 0x02, 0x00);
-            out.push(OP.LOCAL_SET, ...encodeULEB128(arm0.bindLocalIdx));
-          }
-          emitExpr(arm0.body, arm0.armLocals || locals, out);
-          out.push(OP.ELSE);
-          if (arm1.bindLocalIdx !== undefined) {
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 8, OP.I32_ADD);
-            if (arm1.bindType === 'f64') out.push(OP.F64_LOAD, 0x03, 0x00);
-            else out.push(OP.I32_LOAD, 0x02, 0x00);
-            out.push(OP.LOCAL_SET, ...encodeULEB128(arm1.bindLocalIdx));
-          }
-          emitExpr(arm1.body, arm1.armLocals || locals, out);
-          out.push(OP.END);
-          break;
-        }
-        emitExpr(expr.subject, locals, out);
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-        const arms = expr.arms;
-        for (let i = 0; i < arms.length; i++) {
-          const arm = arms[i];
-          if (i < arms.length - 1) {
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-            out.push(OP.I32_CONST, ...encodeSLEB128(arm.tag));
-            out.push(OP.I32_EQ);
-            out.push(OP.IF, resT);
-            emitExpr(arm.body, locals, out);
-            out.push(OP.ELSE);
-          } else {
-            emitExpr(arm.body, locals, out);
-          }
-        }
-        for (let i = 0; i < arms.length - 1; i++) {
-          out.push(OP.END);
-        }
-        break;
-      }
-      case 'StructLit': {
-        out.push(OP.I32_CONST, ...encodeSLEB128(expr.structDef.size));
-        out.push(OP.CALL, ...encodeULEB128(FN_ALLOC));
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-        for (const f of expr.fields) {
-          const fDef = expr.structDef.fields.get(f.name);
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-          if (fDef.offset > 0) {
-            out.push(OP.I32_CONST, ...encodeSLEB128(fDef.offset), OP.I32_ADD);
-          }
-          emitExpr(f.value, locals, out);
-          if (fDef.varType === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-          else out.push(OP.I32_STORE, 0x02, 0x00);
-        }
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        break;
-      }
-      case 'FieldAccess': {
-        if (expr.isEnumVariant) {
-          out.push(OP.I32_CONST, ...encodeSLEB128(expr.enumTag));
-          break;
-        }
-        emitExpr(expr.object, locals, out);
-        if (expr.fieldDef.offset > 0) {
-          out.push(OP.I32_CONST, ...encodeSLEB128(expr.fieldDef.offset), OP.I32_ADD);
-        }
-        if (expr.fieldDef.varType === 'f64') out.push(OP.F64_LOAD, 0x03, 0x00);
-        else out.push(OP.I32_LOAD, 0x02, 0x00);
-        break;
-      }
-      case 'Var':
-        if (locals.has(expr.name)) {
-          out.push(OP.LOCAL_GET, ...encodeULEB128(locals.get(expr.name).idx));
-        } else {
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(ir.states.get(expr.name).globalIdx));
-        }
-        break;
-      case 'PreviewExpr': {
-        for (let i = 0; i < stateList.length; i++) {
-          const st = stateList[i];
-          out.push(OP.I32_CONST, ...encodeSLEB128(previewBufOffset + i * 8));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(st.globalIdx));
-          if (st.varType === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-          else out.push(OP.I32_STORE, 0x02, 0x00);
-        }
-        out.push(OP.I32_CONST, ...encodeSLEB128(previewBufOffset + stateList.length * 8));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(heapPtrGlobalIdx));
-        out.push(OP.I32_STORE, 0x02, 0x00);
-        out.push(OP.I32_CONST, 1, OP.GLOBAL_SET, ...encodeULEB128(inPreviewGlobalIdx));
-        out.push(OP.I32_CONST, 0, OP.GLOBAL_SET, ...encodeULEB128(previewFailedGlobalIdx));
-        for (const a of expr.args) emitExpr(a, locals, out);
-        out.push(OP.CALL, ...encodeULEB128(userFnIndex.get(expr.fnName)));
-        const targetFn = ir.functions.get(expr.fnName);
-        if (targetFn && targetFn.returnType !== 'void') out.push(OP.DROP);
-        for (let i = 0; i < stateList.length; i++) {
-          const st = stateList[i];
-          out.push(OP.I32_CONST, ...encodeSLEB128(previewBufOffset + i * 8));
-          if (st.varType === 'f64') out.push(OP.F64_LOAD, 0x03, 0x00);
-          else out.push(OP.I32_LOAD, 0x02, 0x00);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(st.globalIdx));
-        }
-        out.push(OP.I32_CONST, ...encodeSLEB128(previewBufOffset + stateList.length * 8));
-        out.push(OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(heapPtrGlobalIdx));
-        out.push(OP.I32_CONST, 0, OP.GLOBAL_SET, ...encodeULEB128(inPreviewGlobalIdx));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(previewFailedGlobalIdx), OP.I32_EQZ);
-        break;
-      }
-      case 'Call':
-        if (expr.name === 'to_f64') {
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.F64_CONVERT_I32_S);
-        } else if (expr.name === 'to_i32') {
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.I32_TRUNC_F64_S);
-        } else if (expr.name === 'str_len') {
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.I32_LOAD, 0x02, 0x00);
-        } else if (expr.name === 'to_str') {
-          emitExpr(expr.args[0], locals, out);
-          if (expr.argType === 'i32') out.push(OP.CALL, 32);
-          else if (expr.argType === 'f64') out.push(OP.CALL, 33);
-          else if (expr.argType === 'bool') out.push(OP.CALL, 34);
-        } else if (expr.name === 'abs_i32') {
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_CONST, 0, OP.I32_LT_S);
-          out.push(OP.IF, TYPE.I32);
-          out.push(OP.I32_CONST, 0, OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_SUB);
-          out.push(OP.ELSE);
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.END);
-        } else if (expr.name === 'abs_f64') {
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.F64_ABS);
-        } else if (expr.name === 'sqrt_f64') {
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.F64_SQRT);
-        } else if (expr.name === 'min_i32' || expr.name === 'max_i32') {
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-          emitExpr(expr.args[1], locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchLenGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-          out.push(expr.name === 'min_i32' ? OP.I32_LT_S : OP.I32_GT_S);
-          out.push(OP.IF, TYPE.I32);
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.ELSE);
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-          out.push(OP.END);
-        } else if (expr.name === 'current_route') {
-          out.push(OP.CALL, 47);
-        } else if (expr.name === 'can_undo') {
-          out.push(OP.CALL, 28);
-        } else if (expr.name === 'can_redo') {
-          out.push(OP.CALL, 29);
-        } else if (expr.isExtern) {
-          for (const arg of expr.args) emitExpr(arg, locals, out);
-          out.push(OP.CALL, ...encodeULEB128(externFnIndex.get(expr.name)));
-        } else {
-          for (const arg of expr.args) {
-            emitExpr(arg, locals, out);
-          }
-          out.push(OP.CALL, ...encodeULEB128(userFnIndex.get(expr.name)));
-        }
-        break;
-      case 'Index': {
-        const elemT = expr.inferredType;
-        emitExpr(expr.object, locals, out);
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx)); // listHdr
-        emitExpr(expr.index, locals, out);
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx)); // idx
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        out.push(OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchLenGlobalIdx)); // len
-        // Runtime bounds check (D5)
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-        out.push(OP.I32_CONST, ...encodeSLEB128(expr.line || 0));
-        out.push(OP.CALL, ...encodeULEB128(FN_BOUNDS_CHECK));
-        // Load element
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-        out.push(OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-        out.push(OP.I32_CONST, elemT === 'f64' ? 3 : 2, OP.I32_SHL, OP.I32_ADD);
-        if (elemT === 'f64') out.push(OP.F64_LOAD, 0x03, 0x00);
-        else out.push(OP.I32_LOAD, 0x02, 0x00);
-        break;
-      }
-      case 'MethodCall': {
-        if (expr.objectType && isMapType(expr.objectType)) {
-          const [kT, vT] = mapTypes(expr.objectType);
-          const findFn = kT === 'str' ? FN_MAP_FIND_STR : FN_MAP_FIND_I32;
-          if (expr.method === 'len') {
-            emitExpr(expr.object, locals, out);
-            out.push(OP.I32_LOAD, 0x02, 0x00, OP.I32_LOAD, 0x02, 0x00); // keysList.len
-          } else if (expr.method === 'has') {
-            emitExpr(expr.object, locals, out);
-            emitExpr(expr.args[0], locals, out);
-            out.push(OP.CALL, ...encodeULEB128(findFn));
-            out.push(OP.I32_CONST, 0, OP.I32_GE_S);
-          } else if (expr.method === 'get') {
-            emitExpr(expr.object, locals, out);
-            out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-            emitExpr(expr.args[0], locals, out);
-            out.push(OP.CALL, ...encodeULEB128(findFn));
-            out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-            // Allocate Option<V> (16 bytes)
-            out.push(OP.I32_CONST, 16, OP.CALL, ...encodeULEB128(FN_ALLOC));
-            out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchLenGlobalIdx));
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_CONST, 0, OP.I32_GE_S);
-            out.push(OP.IF, TYPE.VOID);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx), OP.I32_CONST, 0, OP.I32_STORE, 0x02, 0x00);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx), OP.I32_CONST, 8, OP.I32_ADD);
-              // load valsList.data[idx]
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 4, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-              out.push(OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_CONST, vT === 'f64' ? 3 : 2, OP.I32_SHL, OP.I32_ADD);
-              if (vT === 'f64') out.push(OP.F64_LOAD, 0x03, 0x00, OP.F64_STORE, 0x03, 0x00);
-              else out.push(OP.I32_LOAD, 0x02, 0x00, OP.I32_STORE, 0x02, 0x00);
-            out.push(OP.ELSE);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx), OP.I32_CONST, 1, OP.I32_STORE, 0x02, 0x00);
-            out.push(OP.END);
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-          }
-          break;
-        }
-        if (expr.method === 'len') {
-          emitExpr(expr.object, locals, out);
-          out.push(OP.I32_LOAD, 0x02, 0x00);
-        } else if (expr.method === 'get') {
-          const elemT = expr.inferredType;
-          emitExpr(expr.object, locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-          emitExpr(expr.args[0], locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-          out.push(OP.I32_LOAD, 0x02, 0x00);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchLenGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-          out.push(OP.I32_CONST, ...encodeSLEB128(expr.line || 0));
-          out.push(OP.CALL, ...encodeULEB128(FN_BOUNDS_CHECK));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-          out.push(OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.I32_CONST, elemT === 'f64' ? 3 : 2, OP.I32_SHL, OP.I32_ADD);
-          if (elemT === 'f64') out.push(OP.F64_LOAD, 0x03, 0x00);
-          else out.push(OP.I32_LOAD, 0x02, 0x00);
-        }
-        break;
-      }
-      case 'Unary':
-        if (expr.op === '-') {
-          if (expr.inferredType === 'f64') {
-            emitExpr(expr.expr, locals, out);
-            out.push(OP.F64_NEG);
-          } else {
-            out.push(OP.I32_CONST, 0);
-            emitExpr(expr.expr, locals, out);
-            out.push(OP.I32_SUB);
-          }
-        } else if (expr.op === '!') {
-          emitExpr(expr.expr, locals, out);
-          out.push(OP.I32_EQZ);
-        }
-        break;
-      case 'Binary': {
-        const lt = expr.left.inferredType;
-        emitExpr(expr.left, locals, out);
-        emitExpr(expr.right, locals, out);
-        if (lt === 'str') {
-          if (expr.op === '+') {
-            out.push(OP.CALL, ...encodeULEB128(FN_STR_CONCAT));
-          } else if (expr.op === '==') {
-            out.push(OP.CALL, ...encodeULEB128(FN_STR_EQ));
-          } else if (expr.op === '!=') {
-            out.push(OP.CALL, ...encodeULEB128(FN_STR_EQ), OP.I32_EQZ);
-          }
-        } else if (lt === 'f64') {
-          const f64Map = {
-            '+': OP.F64_ADD, '-': OP.F64_SUB, '*': OP.F64_MUL, '/': OP.F64_DIV,
-            '==': OP.F64_EQ, '!=': OP.F64_NE, '<': OP.F64_LT, '<=': OP.F64_LE, '>': OP.F64_GT, '>=': OP.F64_GE
-          };
-          out.push(f64Map[expr.op]);
-        } else {
-          // Runtime divide-by-zero check (D7)
-          if (expr.op === '/' || expr.op === '%') {
-            out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_EQZ);
-            out.push(OP.IF, TYPE.VOID);
-              out.push(OP.I32_CONST, 2); // code 2 = div by zero
-              out.push(OP.I32_CONST, ...encodeSLEB128(expr.line || 0));
-              out.push(OP.I32_CONST, 0, OP.I32_CONST, 0);
-              out.push(OP.CALL, 27); // volt_panic
-              out.push(OP.UNREACHABLE);
-            out.push(OP.END);
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          }
-          const i32Map = {
-            '+': OP.I32_ADD, '-': OP.I32_SUB, '*': OP.I32_MUL, '/': OP.I32_DIV_S, '%': OP.I32_REM_S,
-            '==': OP.I32_EQ, '!=': OP.I32_NE, '<': OP.I32_LT_S, '<=': OP.I32_LE_S, '>': OP.I32_GT_S, '>=': OP.I32_GE_S,
-            '&&': OP.I32_AND, '||': OP.I32_OR
-          };
-          out.push(i32Map[expr.op]);
-        }
-        break;
-      }
-    }
-  };
+  const emitExpr = createExprEmitter({
+    ir, stateList, previewBufOffset, previewFailedGlobalIdx, inPreviewGlobalIdx,
+    heapPtrGlobalIdx, fromBaseGlobalIdx,
+    scratchPtrGlobalIdx, scratchIdxGlobalIdx, scratchLenGlobalIdx,
+    FN_ALLOC, FN_STR_CONCAT, FN_STR_EQ, FN_LIST_NEW, FN_LIST_PUSH4, FN_LIST_PUSH8,
+    FN_BOUNDS_CHECK, FN_MAP_FIND_I32, FN_MAP_FIND_STR, FN_CHECK_INVARIANTS,
+    userFnIndex, externFnIndex, tableSlotMap, internType
+  });
 
   const collectDirtySlots = (fnName, stmts, locals) => {
     const dirty = new Set();
@@ -644,620 +360,64 @@ export function emitWasm(ir) {
     }
   };
 
-  const emitStmts = (stmts, locals, out, dirtySlots = [], hasMutations = false, mutatedStates = new Set()) => {
-    for (const stmt of stmts) {
-      if (stmt.kind === 'Let') {
-        emitExpr(stmt.expr, locals, out);
-        out.push(OP.LOCAL_SET, ...encodeULEB128(locals.get(stmt.name).idx));
-      } else if (stmt.kind === 'Assign') {
-        emitExpr(stmt.expr, locals, out);
-        if (locals.has(stmt.name)) {
-          out.push(OP.LOCAL_SET, ...encodeULEB128(locals.get(stmt.name).idx));
-        } else {
-          const st = ir.states.get(stmt.name);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(st.globalIdx));
-        }
-      } else if (stmt.kind === 'FieldAssign') {
-        const isLocal = locals.has(stmt.objectName);
-        if (isLocal) out.push(OP.LOCAL_GET, ...encodeULEB128(locals.get(stmt.objectName).idx));
-        else out.push(OP.GLOBAL_GET, ...encodeULEB128(ir.states.get(stmt.objectName).globalIdx));
-        if (stmt.fieldDef.offset > 0) {
-          out.push(OP.I32_CONST, ...encodeSLEB128(stmt.fieldDef.offset), OP.I32_ADD);
-        }
-        emitExpr(stmt.expr, locals, out);
-        if (stmt.fieldDef.varType === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-        else out.push(OP.I32_STORE, 0x02, 0x00);
-      } else if (stmt.kind === 'IndexFieldAssign') {
-        const isLocal = locals.has(stmt.objectName);
-        if (isLocal) out.push(OP.LOCAL_GET, ...encodeULEB128(locals.get(stmt.objectName).idx));
-        else out.push(OP.GLOBAL_GET, ...encodeULEB128(ir.states.get(stmt.objectName).globalIdx));
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx)); // listHdr
-        emitExpr(stmt.index, locals, out);
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx)); // idx
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchLenGlobalIdx)); // len
-        // Bounds check (D5)
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-        out.push(OP.I32_CONST, ...encodeSLEB128(stmt.line || 0));
-        out.push(OP.CALL, ...encodeULEB128(FN_BOUNDS_CHECK));
-        // Compute structPtr
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD);
-        out.push(OP.I32_LOAD, 0x02, 0x00);
-        if (stmt.fieldDef.offset > 0) {
-          out.push(OP.I32_CONST, ...encodeSLEB128(stmt.fieldDef.offset), OP.I32_ADD);
-        }
-        emitExpr(stmt.expr, locals, out);
-        if (stmt.fieldDef.varType === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-        else out.push(OP.I32_STORE, 0x02, 0x00);
-      } else if (stmt.kind === 'MethodStmt') {
-        const isLocal = locals.has(stmt.objectName);
-        const pushHdr = () => {
-          if (isLocal) out.push(OP.LOCAL_GET, ...encodeULEB128(locals.get(stmt.objectName).idx));
-          else out.push(OP.GLOBAL_GET, ...encodeULEB128(ir.states.get(stmt.objectName).globalIdx));
-        };
-        if (isMapType(stmt.objectType)) {
-          const [kT, vT] = mapTypes(stmt.objectType);
-          const findFn = kT === 'str' ? FN_MAP_FIND_STR : FN_MAP_FIND_I32;
-          if (stmt.method === 'clear') {
-            pushHdr();
-            out.push(OP.I32_LOAD, 0x02, 0x00, OP.I32_CONST, 0, OP.I32_STORE, 0x02, 0x00);
-            pushHdr();
-            out.push(OP.I32_CONST, 4, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.I32_CONST, 0, OP.I32_STORE, 0x02, 0x00);
-          } else if (stmt.method === 'set') {
-            pushHdr();
-            out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-            emitExpr(stmt.args[0], locals, out);
-            out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchLenGlobalIdx));
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-            out.push(OP.CALL, ...encodeULEB128(findFn));
-            out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-            out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_CONST, 0, OP.I32_GE_S);
-            out.push(OP.IF, TYPE.VOID);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 4, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-              out.push(OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx), OP.I32_CONST, vT === 'f64' ? 3 : 2, OP.I32_SHL, OP.I32_ADD);
-              emitExpr(stmt.args[1], locals, out);
-              if (vT === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-              else out.push(OP.I32_STORE, 0x02, 0x00);
-            out.push(OP.ELSE);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_LOAD, 0x02, 0x00);
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchLenGlobalIdx));
-              out.push(OP.CALL, ...encodeULEB128(FN_LIST_PUSH4));
-              out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 4, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-              emitExpr(stmt.args[1], locals, out);
-              out.push(OP.CALL, ...encodeULEB128(vT === 'f64' ? FN_LIST_PUSH8 : FN_LIST_PUSH4));
-            out.push(OP.END);
-          }
-          continue;
-        }
-        const elemT = listElemType(stmt.objectType);
-        if (stmt.method === 'push') {
-          pushHdr();
-          emitExpr(stmt.args[0], locals, out);
-          out.push(OP.CALL, ...encodeULEB128(elemT === 'f64' ? FN_LIST_PUSH8 : FN_LIST_PUSH4));
-        } else if (stmt.method === 'remove') {
-          pushHdr();
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-          emitExpr(stmt.args[0], locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_LOAD, 0x02, 0x00);
-          out.push(OP.I32_CONST, ...encodeSLEB128(stmt.line || 0));
-          out.push(OP.CALL, ...encodeULEB128(FN_BOUNDS_CHECK));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.CALL, ...encodeULEB128(elemT === 'f64' ? FN_LIST_REM8 : FN_LIST_REM4));
-        } else if (stmt.method === 'clear') {
-          pushHdr();
-          out.push(OP.I32_CONST, 0, OP.I32_STORE, 0x02, 0x00);
-        } else if (stmt.method === 'set') {
-          pushHdr();
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-          emitExpr(stmt.args[0], locals, out);
-          out.push(OP.GLOBAL_SET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_LOAD, 0x02, 0x00);
-          out.push(OP.I32_CONST, ...encodeSLEB128(stmt.line || 0));
-          out.push(OP.CALL, ...encodeULEB128(FN_BOUNDS_CHECK));
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-          out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));
-          out.push(OP.I32_CONST, elemT === 'f64' ? 3 : 2, OP.I32_SHL, OP.I32_ADD);
-          emitExpr(stmt.args[1], locals, out);
-          if (elemT === 'f64') out.push(OP.F64_STORE, 0x03, 0x00);
-          else out.push(OP.I32_STORE, 0x02, 0x00);
-        }
-      } else if (stmt.kind === 'CallStmt') {
-        if (stmt.isNavigate) {
-          emitExpr(stmt.args[0], locals, out);
-          out.push(OP.CALL, 48);
-          for (const slotId of ir.stateToSlots.get('__route__') || []) {
-            out.push(OP.CALL, ...encodeULEB128(syncSlotFnIndex(slotId)));
-          }
-          continue;
-        }
-        if (stmt.isFetch) {
-          emitExpr(stmt.args[0], locals, out);
-          out.push(OP.I32_CONST, ...encodeSLEB128(userFnIndex.get(stmt.args[1].name)));
-          out.push(OP.CALL, 46);
-          continue;
-        }
-        if (stmt.isTimer) {
-          emitExpr(stmt.args[0], locals, out);
-          out.push(OP.I32_CONST, ...encodeSLEB128(userFnIndex.get(stmt.args[1].name)));
-          out.push(OP.CALL, stmt.name === 'after' ? 44 : 45);
-          continue;
-        }
-        for (const arg of stmt.args) {
-          emitExpr(arg, locals, out);
-        }
-        if (stmt.isExtern) {
-          out.push(OP.CALL, ...encodeULEB128(externFnIndex.get(stmt.name)));
-          const targetEx = ir.externs.get(stmt.name);
-          if (targetEx.returnType !== 'void') out.push(OP.DROP);
-        } else {
-          out.push(OP.CALL, ...encodeULEB128(userFnIndex.get(stmt.name)));
-          const targetFn = ir.functions.get(stmt.name);
-          if (targetFn.returnType !== 'void') {
-            out.push(OP.DROP);
-          }
-        }
-      } else if (stmt.kind === 'If') {
-        emitExpr(stmt.cond, locals, out);
-        out.push(OP.IF, TYPE.VOID);
-        emitStmts(stmt.thenBranch, locals, out, dirtySlots, hasMutations, mutatedStates);
-        if (stmt.elseBranch) {
-          out.push(OP.ELSE);
-          emitStmts(stmt.elseBranch, locals, out, dirtySlots, hasMutations, mutatedStates);
-        }
-        out.push(OP.END);
-      } else if (stmt.kind === 'While') {
-        out.push(OP.BLOCK, TYPE.VOID);
-        out.push(OP.LOOP, TYPE.VOID);
-        emitExpr(stmt.cond, locals, out);
-        out.push(OP.I32_EQZ);
-        out.push(OP.BR_IF, 1);
-        emitStmts(stmt.body, locals, out, dirtySlots, hasMutations, mutatedStates);
-        out.push(OP.BR, 0);
-        out.push(OP.END);
-        out.push(OP.END);
-      } else if (stmt.kind === 'ForStmt') {
-        const isF64 = stmt.elemType === 'f64';
-        emitExpr(stmt.listExpr, locals, out);
-        out.push(OP.LOCAL_TEE, ...encodeULEB128(stmt.ptrLocal));
-        out.push(OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.LOCAL_SET, ...encodeULEB128(stmt.lenLocal));
-        out.push(OP.I32_CONST, 0, OP.LOCAL_SET, ...encodeULEB128(stmt.idxLocal));
-        out.push(OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID);
-        out.push(OP.LOCAL_GET, ...encodeULEB128(stmt.idxLocal));
-        out.push(OP.LOCAL_GET, ...encodeULEB128(stmt.lenLocal));
-        out.push(OP.I32_GE_S, OP.BR_IF, 1);
-        // load item
-        out.push(OP.LOCAL_GET, ...encodeULEB128(stmt.ptrLocal), OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.LOCAL_GET, ...encodeULEB128(stmt.idxLocal), OP.I32_CONST, isF64 ? 3 : 2, OP.I32_SHL, OP.I32_ADD);
-        out.push(isF64 ? OP.F64_LOAD : OP.I32_LOAD, isF64 ? 0x03 : 0x02, 0x00);
-        out.push(OP.LOCAL_SET, ...encodeULEB128(stmt.itemLocal));
-        emitStmts(stmt.body, stmt.loopLocals || locals, out, dirtySlots, hasMutations, mutatedStates);
-        out.push(OP.LOCAL_GET, ...encodeULEB128(stmt.idxLocal), OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, ...encodeULEB128(stmt.idxLocal));
-        out.push(OP.BR, 0, OP.END, OP.END);
-      } else if (stmt.kind === 'Spawn') {
-        const wIdx = userFnIndex.get(stmt.fnName);
-        const cbIdx = userFnIndex.get(stmt.callbackName);
-        if (stmt.args.length === 0) {
-          out.push(OP.I32_CONST, ...encodeSLEB128(wIdx));
-          out.push(OP.I32_CONST, ...encodeSLEB128(cbIdx));
-          out.push(OP.CALL, 35);
-        } else {
-          out.push(OP.I32_CONST, ...encodeSLEB128(wIdx));
-          emitExpr(stmt.args[0], locals, out);
-          out.push(OP.I32_CONST, ...encodeSLEB128(cbIdx));
-          out.push(OP.CALL, 36);
-        }
-      } else if (stmt.kind === 'Assert') {
-        emitExpr(stmt.expr, locals, out);
-        out.push(OP.I32_EQZ);
-        out.push(OP.IF, TYPE.VOID);
-          out.push(OP.I32_CONST, 5); // code 5 = assertion failed
-          out.push(OP.I32_CONST, ...encodeSLEB128(stmt.line || 0));
-          out.push(OP.I32_CONST, 0, OP.I32_CONST, 0);
-          out.push(OP.CALL, 27);
-          out.push(OP.UNREACHABLE);
-        out.push(OP.END);
-      } else if (stmt.kind === 'Return') {
-        emitFlushSlots(dirtySlots, hasMutations, mutatedStates, out);
-        if (stmt.expr) {
-          emitExpr(stmt.expr, locals, out);
-        }
-        out.push(OP.RETURN);
+  let currentEmitFnName = null;
+  const emitSafepoint = (locals, out) => {
+    if (!currentEmitFnName) return;
+    const activePtrs = [];
+    for (const l of locals.values()) {
+      if (isOptionType(l.varType) || isResultType(l.varType)) return;
+      if (l.varType === 'str' || ir.structs.has(l.varType) || isListType(l.varType) || isMapType(l.varType)) {
+        const gIdx = safepointGlobalByFnLocal.get(`${currentEmitFnName}:${l.idx}`);
+        if (gIdx === undefined) return;
+        activePtrs.push({ localIdx: l.idx, gIdx });
       }
     }
-  };
-
-  const emitUiNode = (node, parentLocalIdx, depth, uiLocals, out, insideFor) => {
-    if (node.kind === 'TextNode') {
-      out.push(OP.LOCAL_GET, ...encodeULEB128(parentLocalIdx));
-      out.push(OP.I32_CONST, ...encodeSLEB128(node.strRef.offset));
-      out.push(OP.I32_CONST, ...encodeSLEB128(node.strRef.len));
-      out.push(OP.CALL, 3);
-      out.push(OP.CALL, 2);
-    } else if (node.kind === 'ReactiveText') {
-      out.push(OP.LOCAL_GET, ...encodeULEB128(parentLocalIdx));
-      if (!insideFor) {
-        out.push(OP.I32_CONST, ...encodeSLEB128(node.slotId));
-        emitExpr(node.expr, uiLocals, out);
-        if (node.exprType === 'f64') out.push(OP.CALL, 9);
-        else if (node.exprType === 'str') out.push(OP.CALL, 11);
-        else out.push(OP.CALL, 4);
-      } else {
-        emitExpr(node.expr, uiLocals, out);
-        if (node.exprType === 'f64') out.push(OP.CALL, 23);
-        else if (node.exprType === 'str') out.push(OP.CALL, 21);
-        else out.push(OP.CALL, 22);
-      }
-      out.push(OP.CALL, 2);
-    } else if (node.kind === 'UiIf') {
-      if (!insideFor) {
-        const containerLocal = depth;
-        out.push(OP.I32_CONST, ...encodeSLEB128(node.slotId));
-        emitExpr(node.cond, uiLocals, out);
-        out.push(OP.CALL, 7);
-        out.push(OP.LOCAL_SET, ...encodeULEB128(containerLocal));
-        for (const child of node.children) {
-          emitUiNode(child, containerLocal, depth + 1, uiLocals, out, false);
-        }
-        out.push(OP.LOCAL_GET, ...encodeULEB128(parentLocalIdx));
-        out.push(OP.LOCAL_GET, ...encodeULEB128(containerLocal));
-        out.push(OP.CALL, 2);
-      } else {
-        emitExpr(node.cond, uiLocals, out);
-        out.push(OP.IF, TYPE.VOID);
-        for (const child of node.children) {
-          emitUiNode(child, parentLocalIdx, depth, uiLocals, out, true);
-        }
-        out.push(OP.END);
-      }
-    } else if (node.kind === 'UiFor') {
-      if (node.isNested) {
-        const b = node.nestedBaseLocal; // idx=b, len=b+1, ptr=b+2, item=b+3
-        const isF64 = node.elemType === 'f64';
-        emitExpr(node.listExpr, uiLocals, out);
-        out.push(OP.LOCAL_TEE, ...encodeULEB128(b + 2));
-        out.push(OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, ...encodeULEB128(b + 1));
-        out.push(OP.I32_CONST, 0, OP.LOCAL_SET, ...encodeULEB128(b));
-        out.push(OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID);
-        out.push(OP.LOCAL_GET, ...encodeULEB128(b), OP.LOCAL_GET, ...encodeULEB128(b + 1), OP.I32_GE_S, OP.BR_IF, 1);
-        out.push(OP.LOCAL_GET, ...encodeULEB128(b + 2), OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00);
-        out.push(OP.LOCAL_GET, ...encodeULEB128(b), OP.I32_CONST, isF64 ? 3 : 2, OP.I32_SHL, OP.I32_ADD);
-        out.push(isF64 ? OP.F64_LOAD : OP.I32_LOAD, isF64 ? 0x03 : 0x02, 0x00);
-        out.push(OP.LOCAL_SET, ...encodeULEB128(b + 3));
-        for (const child of node.children) {
-          emitUiNode(child, parentLocalIdx, depth, node.loopLocals, out, true);
-        }
-        out.push(OP.LOCAL_GET, ...encodeULEB128(b), OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, ...encodeULEB128(b));
-        out.push(OP.BR, 0, OP.END, OP.END);
-        return;
-      }
-      const containerLocal = depth;
-      out.push(OP.I32_CONST, ...encodeSLEB128(node.slotId));
-      out.push(OP.CALL, 13);
-      out.push(OP.LOCAL_SET, ...encodeULEB128(containerLocal));
-      out.push(OP.LOCAL_GET, ...encodeULEB128(parentLocalIdx));
-      out.push(OP.LOCAL_GET, ...encodeULEB128(containerLocal));
-      out.push(OP.CALL, 2);
-      out.push(OP.CALL, ...encodeULEB128(syncSlotFnIndex(node.slotId)));
-    } else if (node.kind === 'Element') {
-      const elLocal = depth;
-      out.push(OP.I32_CONST, ...encodeSLEB128(node.tagRef.offset));
-      out.push(OP.I32_CONST, ...encodeSLEB128(node.tagRef.len));
-      out.push(OP.CALL, 0);
-      out.push(OP.LOCAL_SET, ...encodeULEB128(elLocal));
-
-      for (const attr of node.attrs) {
-        if (attr.kind === 'string') {
-          out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-          out.push(OP.I32_CONST, ...encodeSLEB128(attr.keyRef.offset));
-          out.push(OP.I32_CONST, ...encodeSLEB128(attr.keyRef.len));
-          out.push(OP.I32_CONST, ...encodeSLEB128(attr.valRef.offset));
-          out.push(OP.I32_CONST, ...encodeSLEB128(attr.valRef.len));
-          out.push(OP.CALL, 1);
-        } else if (attr.kind === 'expr') {
-          if (!insideFor) {
-            out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-            out.push(OP.I32_CONST, ...encodeSLEB128(attr.slotId));
-            out.push(OP.I32_CONST, ...encodeSLEB128(attr.keyRef.offset));
-            out.push(OP.I32_CONST, ...encodeSLEB128(attr.keyRef.len));
-            out.push(OP.CALL, 15);
-            out.push(OP.I32_CONST, ...encodeSLEB128(attr.slotId));
-            emitExpr(attr.expr, uiLocals, out);
-            out.push(OP.CALL, attr.exprType === 'str' ? 16 : 17);
-          } else {
-            out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-            out.push(OP.I32_CONST, ...encodeSLEB128(attr.keyRef.offset));
-            out.push(OP.I32_CONST, ...encodeSLEB128(attr.keyRef.len));
-            emitExpr(attr.expr, uiLocals, out);
-            if (attr.exprType === 'bool') out.push(OP.CALL, 24);
-            else if (attr.exprType === 'str') out.push(OP.CALL, 26);
-            else out.push(OP.DROP, OP.DROP, OP.DROP, OP.DROP);
-          }
-        } else if (attr.kind === 'handler') {
-          if (attr.isBuiltinHistory) {
-            out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-            out.push(OP.I32_CONST, attr.value === 'redo' ? 1 : 0);
-            out.push(OP.CALL, 30);
-            continue;
-          }
-          const targetFnIdx = userFnIndex.get(attr.value);
-          if (attr.key === 'on_click') {
-            if (attr.args && attr.args.length === 1) {
-              out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-              out.push(OP.I32_CONST, ...encodeSLEB128(targetFnIdx));
-              emitExpr(attr.args[0], uiLocals, out);
-              out.push(OP.CALL, 18);
-            } else {
-              out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-              out.push(OP.I32_CONST, ...encodeSLEB128(targetFnIdx));
-              out.push(OP.CALL, 6);
-            }
-          } else if (attr.key === 'on_change') {
-            if (attr.args && attr.args.length === 1) {
-              out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-              out.push(OP.I32_CONST, ...encodeSLEB128(targetFnIdx));
-              emitExpr(attr.args[0], uiLocals, out);
-              out.push(OP.CALL, 25);
-            }
-          } else if (attr.key === 'on_input') {
-            out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-            out.push(OP.I32_CONST, ...encodeSLEB128(targetFnIdx));
-            out.push(OP.CALL, 19);
-          } else if (attr.key === 'on_submit') {
-            out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-            out.push(OP.I32_CONST, ...encodeSLEB128(targetFnIdx));
-            out.push(OP.CALL, 20);
-          }
-        }
-      }
-
-      for (const child of node.children) {
-        emitUiNode(child, elLocal, depth + 1, uiLocals, out, insideFor);
-      }
-
-      out.push(OP.LOCAL_GET, ...encodeULEB128(parentLocalIdx));
-      out.push(OP.LOCAL_GET, ...encodeULEB128(elLocal));
-      out.push(OP.CALL, 2);
+    out.push(
+      OP.GLOBAL_GET, ...encodeULEB128(inPreviewGlobalIdx), OP.I32_EQZ,
+      OP.GLOBAL_GET, ...encodeULEB128(heapPtrGlobalIdx),
+      OP.GLOBAL_GET, ...encodeULEB128(fromBaseGlobalIdx),
+      OP.I32_SUB,
+      OP.GLOBAL_GET, ...encodeULEB128(semiSizeGlobalIdx),
+      OP.I32_CONST, 1, OP.I32_SHR_U,
+      OP.I32_GE_S,
+      OP.I32_AND,
+      OP.IF, TYPE.VOID
+    );
+    for (const p of activePtrs) {
+      out.push(OP.LOCAL_GET, ...encodeULEB128(p.localIdx), OP.GLOBAL_SET, ...encodeULEB128(p.gIdx));
     }
+    out.push(OP.CALL, ...encodeULEB128(FN_GC_RUN), OP.DROP);
+    for (const p of activePtrs) {
+      out.push(OP.GLOBAL_GET, ...encodeULEB128(p.gIdx), OP.LOCAL_SET, ...encodeULEB128(p.localIdx));
+      out.push(OP.I32_CONST, 0, OP.GLOBAL_SET, ...encodeULEB128(p.gIdx));
+    }
+    out.push(OP.END);
   };
+
+  const emitStmts = createStmtEmitter({
+    ir, stateList, cmdPtrGlobalIdx, cmdModeGlobalIdx, inPreviewGlobalIdx,
+    scratchPtrGlobalIdx, scratchIdxGlobalIdx, scratchLenGlobalIdx,
+    FN_ALLOC, FN_LIST_PUSH4, FN_LIST_PUSH8, FN_LIST_REM4, FN_LIST_REM8,
+    FN_BOUNDS_CHECK, FN_MAP_CLEAR, FN_MAP_SET_I32_4, FN_MAP_SET_I32_8,
+    FN_MAP_SET_STR_4, FN_MAP_SET_STR_8,
+    userFnIndex, externFnIndex, syncSlotFnIndex, emitExpr, emitFlushSlots, emitSafepoint
+  });
+
+  const emitUiNode = createDomEmitter({ ir, userFnIndex, syncSlotFnIndex, emitExpr });
 
   const codeBodies = [];
 
-  // Runtime 0: __volt_alloc(size: i32) -> i32 (with optional memory budget check)
-  {
-    const allocCode = [
-      OP.LOCAL_GET, 0, OP.I32_CONST, 7, OP.I32_ADD, OP.I32_CONST, ...encodeSLEB128(-8), OP.I32_AND,
-      OP.LOCAL_SET, 0,
-      OP.GLOBAL_GET, ...encodeULEB128(heapPtrGlobalIdx),
-      OP.LOCAL_TEE, 1,
-      OP.LOCAL_GET, 0, OP.I32_ADD,
-      OP.LOCAL_TEE, 2
-    ];
-    if (ir.budget?.memory) {
-      allocCode.push(
-        OP.LOCAL_GET, 2, OP.GLOBAL_GET, ...encodeULEB128(fromBaseGlobalIdx), OP.I32_SUB,
-        OP.I32_CONST, ...encodeSLEB128(ir.budget.memory),
-        OP.I32_GT_S,
-        OP.IF, TYPE.VOID,
-          OP.I32_CONST, 4, // code 4 = memory budget exceeded
-          OP.I32_CONST, 0,
-          OP.LOCAL_GET, 2, OP.GLOBAL_GET, ...encodeULEB128(fromBaseGlobalIdx), OP.I32_SUB,
-          OP.I32_CONST, ...encodeSLEB128(ir.budget.memory),
-          OP.CALL, 27,
-          OP.UNREACHABLE,
-        OP.END
-      );
-    }
-    allocCode.push(
-      OP.MEMORY_SIZE, 0, OP.I32_CONST, 16, OP.I32_SHL,
-      OP.LOCAL_TEE, 3,
-      OP.I32_GT_S,
-      OP.IF, TYPE.VOID,
-        OP.LOCAL_GET, 2, OP.LOCAL_GET, 3, OP.I32_SUB,
-        OP.I32_CONST, ...encodeSLEB128(65535), OP.I32_ADD,
-        OP.I32_CONST, 16, OP.I32_DIV_S,
-        OP.MEMORY_GROW, 0, OP.DROP,
-      OP.END,
-      OP.LOCAL_GET, 2, OP.GLOBAL_SET, ...encodeULEB128(heapPtrGlobalIdx),
-      OP.LOCAL_GET, 1
-    );
-    codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], allocCode));
-  }
-
-  // Runtime 1: __str_concat(a, b) -> ptr
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 2,
-    OP.LOCAL_GET, 1, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-    OP.I32_CONST, 4, OP.LOCAL_GET, 2, OP.I32_ADD, OP.LOCAL_GET, 3, OP.I32_ADD,
-    OP.CALL, ...encodeULEB128(FN_ALLOC),
-    OP.LOCAL_TEE, 4,
-    OP.LOCAL_GET, 2, OP.LOCAL_GET, 3, OP.I32_ADD, OP.I32_STORE, 0x02, 0x00,
-    OP.I32_CONST, 0, OP.LOCAL_SET, 5,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 5, OP.LOCAL_GET, 2, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 4, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 5, OP.I32_ADD,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 5, OP.I32_ADD, OP.I32_LOAD8_U, 0x00, 0x00,
-      OP.I32_STORE8, 0x00, 0x00,
-      OP.LOCAL_GET, 5, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 5,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.I32_CONST, 0, OP.LOCAL_SET, 5,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 5, OP.LOCAL_GET, 3, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 4, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 2, OP.I32_ADD, OP.LOCAL_GET, 5, OP.I32_ADD,
-      OP.LOCAL_GET, 1, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 5, OP.I32_ADD, OP.I32_LOAD8_U, 0x00, 0x00,
-      OP.I32_STORE8, 0x00, 0x00,
-      OP.LOCAL_GET, 5, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 5,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.LOCAL_GET, 4
-  ]));
-
-  // Runtime 2: __str_eq(a, b) -> bool
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_TEE, 2,
-    OP.LOCAL_GET, 1, OP.I32_LOAD, 0x02, 0x00, OP.I32_NE,
-    OP.IF, TYPE.VOID, OP.I32_CONST, 0, OP.RETURN, OP.END,
-    OP.I32_CONST, 0, OP.LOCAL_SET, 3,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 3, OP.LOCAL_GET, 2, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 3, OP.I32_ADD, OP.I32_LOAD8_U, 0x00, 0x00,
-      OP.LOCAL_GET, 1, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 3, OP.I32_ADD, OP.I32_LOAD8_U, 0x00, 0x00,
-      OP.I32_NE,
-      OP.IF, TYPE.VOID, OP.I32_CONST, 0, OP.RETURN, OP.END,
-      OP.LOCAL_GET, 3, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 3,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.I32_CONST, 1
-  ]));
-
-  // Runtime 3: __list_new(cap, elemSize) -> hdr
-  codeBodies.push(makeBody([TYPE.I32], [
-    OP.I32_CONST, 12, OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_TEE, 2,
-    OP.I32_CONST, 0, OP.I32_STORE, 0x02, 0x00,
-    OP.LOCAL_GET, 2, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 0, OP.I32_STORE, 0x02, 0x00,
-    OP.LOCAL_GET, 2, OP.I32_CONST, 8, OP.I32_ADD,
-    OP.LOCAL_GET, 0, OP.LOCAL_GET, 1, OP.I32_MUL, OP.CALL, ...encodeULEB128(FN_ALLOC),
-    OP.I32_STORE, 0x02, 0x00,
-    OP.LOCAL_GET, 2
-  ]));
-
-  // Runtime 4: __list_push_4(hdr, val)
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 2,
-    OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-    OP.LOCAL_GET, 0, OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 4,
-    OP.LOCAL_GET, 2, OP.LOCAL_GET, 3, OP.I32_GE_S,
-    OP.IF, TYPE.VOID,
-      OP.LOCAL_GET, 3, OP.I32_CONST, 2, OP.I32_MUL, OP.LOCAL_SET, 3,
-      OP.LOCAL_GET, 3, OP.I32_CONST, 4, OP.I32_MUL, OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_SET, 5,
-      OP.I32_CONST, 0, OP.LOCAL_SET, 6,
-      OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-        OP.LOCAL_GET, 6, OP.LOCAL_GET, 2, OP.I32_GE_S, OP.BR_IF, 1,
-        OP.LOCAL_GET, 5, OP.LOCAL_GET, 6, OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD,
-        OP.LOCAL_GET, 4, OP.LOCAL_GET, 6, OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00,
-        OP.I32_STORE, 0x02, 0x00,
-        OP.LOCAL_GET, 6, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 6,
-        OP.BR, 0,
-      OP.END, OP.END,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 3, OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 8, OP.I32_ADD, OP.LOCAL_GET, 5, OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 5, OP.LOCAL_SET, 4,
-    OP.END,
-    OP.LOCAL_GET, 4, OP.LOCAL_GET, 2, OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD,
-    OP.LOCAL_GET, 1, OP.I32_STORE, 0x02, 0x00,
-    OP.LOCAL_GET, 0, OP.LOCAL_GET, 2, OP.I32_CONST, 1, OP.I32_ADD, OP.I32_STORE, 0x02, 0x00
-  ]));
-
-  // Runtime 5: __list_push_8(hdr, val:f64)
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 2,
-    OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-    OP.LOCAL_GET, 0, OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 4,
-    OP.LOCAL_GET, 2, OP.LOCAL_GET, 3, OP.I32_GE_S,
-    OP.IF, TYPE.VOID,
-      OP.LOCAL_GET, 3, OP.I32_CONST, 2, OP.I32_MUL, OP.LOCAL_SET, 3,
-      OP.LOCAL_GET, 3, OP.I32_CONST, 8, OP.I32_MUL, OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_SET, 5,
-      OP.I32_CONST, 0, OP.LOCAL_SET, 6,
-      OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-        OP.LOCAL_GET, 6, OP.LOCAL_GET, 2, OP.I32_GE_S, OP.BR_IF, 1,
-        OP.LOCAL_GET, 5, OP.LOCAL_GET, 6, OP.I32_CONST, 3, OP.I32_SHL, OP.I32_ADD,
-        OP.LOCAL_GET, 4, OP.LOCAL_GET, 6, OP.I32_CONST, 3, OP.I32_SHL, OP.I32_ADD, OP.F64_LOAD, 0x03, 0x00,
-        OP.F64_STORE, 0x03, 0x00,
-        OP.LOCAL_GET, 6, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 6,
-        OP.BR, 0,
-      OP.END, OP.END,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 3, OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 8, OP.I32_ADD, OP.LOCAL_GET, 5, OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 5, OP.LOCAL_SET, 4,
-    OP.END,
-    OP.LOCAL_GET, 4, OP.LOCAL_GET, 2, OP.I32_CONST, 3, OP.I32_SHL, OP.I32_ADD,
-    OP.LOCAL_GET, 1, OP.F64_STORE, 0x03, 0x00,
-    OP.LOCAL_GET, 0, OP.LOCAL_GET, 2, OP.I32_CONST, 1, OP.I32_ADD, OP.I32_STORE, 0x02, 0x00
-  ]));
-
-  // Runtime 6: __list_remove_4(hdr, idx)
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 2,
-    OP.LOCAL_GET, 1, OP.I32_CONST, 0, OP.I32_LT_S,
-    OP.LOCAL_GET, 1, OP.LOCAL_GET, 2, OP.I32_GE_S,
-    OP.I32_OR,
-    OP.IF, TYPE.VOID, OP.RETURN, OP.END,
-    OP.LOCAL_GET, 0, OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-    OP.LOCAL_GET, 1, OP.LOCAL_SET, 4,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 4, OP.LOCAL_GET, 2, OP.I32_CONST, 1, OP.I32_SUB, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 3, OP.LOCAL_GET, 4, OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD,
-      OP.LOCAL_GET, 3, OP.LOCAL_GET, 4, OP.I32_CONST, 1, OP.I32_ADD, OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00,
-      OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 4, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 4,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.LOCAL_GET, 0, OP.LOCAL_GET, 2, OP.I32_CONST, 1, OP.I32_SUB, OP.I32_STORE, 0x02, 0x00
-  ]));
-
-  // Runtime 7: __list_remove_8(hdr, idx)
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 2,
-    OP.LOCAL_GET, 1, OP.I32_CONST, 0, OP.I32_LT_S,
-    OP.LOCAL_GET, 1, OP.LOCAL_GET, 2, OP.I32_GE_S,
-    OP.I32_OR,
-    OP.IF, TYPE.VOID, OP.RETURN, OP.END,
-    OP.LOCAL_GET, 0, OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-    OP.LOCAL_GET, 1, OP.LOCAL_SET, 4,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 4, OP.LOCAL_GET, 2, OP.I32_CONST, 1, OP.I32_SUB, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 3, OP.LOCAL_GET, 4, OP.I32_CONST, 3, OP.I32_SHL, OP.I32_ADD,
-      OP.LOCAL_GET, 3, OP.LOCAL_GET, 4, OP.I32_CONST, 1, OP.I32_ADD, OP.I32_CONST, 3, OP.I32_SHL, OP.I32_ADD, OP.F64_LOAD, 0x03, 0x00,
-      OP.F64_STORE, 0x03, 0x00,
-      OP.LOCAL_GET, 4, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 4,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.LOCAL_GET, 0, OP.LOCAL_GET, 2, OP.I32_CONST, 1, OP.I32_SUB, OP.I32_STORE, 0x02, 0x00
-  ]));
-
-  // Runtime 8: __bounds_check(idx, len, line)
-  codeBodies.push(makeBody([], [
-    OP.LOCAL_GET, 0, OP.I32_CONST, 0, OP.I32_LT_S,
-    OP.LOCAL_GET, 0, OP.LOCAL_GET, 1, OP.I32_GE_S,
-    OP.I32_OR,
-    OP.IF, TYPE.VOID,
-      OP.I32_CONST, 1, // code 1 = out of bounds
-      OP.LOCAL_GET, 2, // line
-      OP.LOCAL_GET, 0, // idx
-      OP.LOCAL_GET, 1, // len
-      OP.CALL, 27,     // volt_panic
-      OP.UNREACHABLE,
-    OP.END
-  ]));
-
-  // Runtime 9: __gc_copy_str(ptr) -> newPtr (if ptr < heapBase, it's static data -> return as-is)
-  // locals: 0=ptr, 1=len, 2=newPtr, 3=i
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_CONST, ...encodeSLEB128(heapBase), OP.I32_LT_S,
-    OP.IF, TYPE.VOID, OP.LOCAL_GET, 0, OP.RETURN, OP.END,
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 1,
-    OP.I32_CONST, 4, OP.LOCAL_GET, 1, OP.I32_ADD, OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_TEE, 2,
-    OP.LOCAL_GET, 1, OP.I32_STORE, 0x02, 0x00,
-    OP.I32_CONST, 0, OP.LOCAL_SET, 3,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 3, OP.LOCAL_GET, 1, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 2, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 3, OP.I32_ADD,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 3, OP.I32_ADD, OP.I32_LOAD8_U, 0x00, 0x00,
-      OP.I32_STORE8, 0x00, 0x00,
-      OP.LOCAL_GET, 3, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 3,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.LOCAL_GET, 2
-  ]));
+  // Runtime 0..9: allocator, strings, lists, bounds check, GC copy str
+  codeBodies.push(emitAllocBody({ heapPtrGlobalIdx, fromBaseGlobalIdx, memoryBudget: ir.budget?.memory }));
+  codeBodies.push(emitStrConcatBody(FN_ALLOC));
+  codeBodies.push(emitStrEqBody());
+  codeBodies.push(emitListNewBody(FN_ALLOC));
+  codeBodies.push(emitListPushBody(FN_ALLOC, false));
+  codeBodies.push(emitListPushBody(FN_ALLOC, true));
+  codeBodies.push(emitListRemoveBody(false));
+  codeBodies.push(emitListRemoveBody(true));
+  codeBodies.push(emitBoundsCheckBody());
+  codeBodies.push(emitGcCopyStrBody({ heapBase, FN_ALLOC }));
 
   const gcCopyFnForType = (voltType) => {
     if (voltType === 'str') return FN_GC_COPY_STR;
@@ -1267,159 +427,39 @@ export function emitWasm(ir) {
     return null;
   };
 
-  // Runtime 10: __map_find_i32(mapHdr, key) -> idx | -1
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_TEE, 2,
-    OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-    OP.LOCAL_GET, 2, OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 4,
-    OP.I32_CONST, 0, OP.LOCAL_SET, 5,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 5, OP.LOCAL_GET, 3, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 4, OP.LOCAL_GET, 5, OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00,
-      OP.LOCAL_GET, 1, OP.I32_EQ,
-      OP.IF, TYPE.VOID, OP.LOCAL_GET, 5, OP.RETURN, OP.END,
-      OP.LOCAL_GET, 5, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 5,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.I32_CONST, ...encodeSLEB128(-1)
-  ]));
-
-  // Runtime 11: __map_find_str(mapHdr, keyPtr) -> idx | -1
-  codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], [
-    OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_TEE, 2,
-    OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-    OP.LOCAL_GET, 2, OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 4,
-    OP.I32_CONST, 0, OP.LOCAL_SET, 5,
-    OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-      OP.LOCAL_GET, 5, OP.LOCAL_GET, 3, OP.I32_GE_S, OP.BR_IF, 1,
-      OP.LOCAL_GET, 4, OP.LOCAL_GET, 5, OP.I32_CONST, 2, OP.I32_SHL, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00,
-      OP.LOCAL_GET, 1, OP.CALL, ...encodeULEB128(FN_STR_EQ),
-      OP.IF, TYPE.VOID, OP.LOCAL_GET, 5, OP.RETURN, OP.END,
-      OP.LOCAL_GET, 5, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 5,
-      OP.BR, 0,
-    OP.END, OP.END,
-    OP.I32_CONST, ...encodeSLEB128(-1)
-  ]));
-
-  // Runtime: __gc_copy_struct_<Name>(ptr) -> newPtr
-  for (const sName of structNames) {
-    const stDef = ir.structs.get(sName);
-    // locals: 0=ptr, 1=newPtr
-    const code = [
-      OP.LOCAL_GET, 0, OP.I32_CONST, ...encodeSLEB128(heapBase), OP.I32_LT_S,
-      OP.IF, TYPE.VOID, OP.LOCAL_GET, 0, OP.RETURN, OP.END,
-      OP.I32_CONST, ...encodeSLEB128(stDef.size), OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_SET, 1
-    ];
-    for (const f of stDef.fields.values()) {
-      code.push(OP.LOCAL_GET, 1);
-      if (f.offset > 0) code.push(OP.I32_CONST, ...encodeSLEB128(f.offset), OP.I32_ADD);
-      code.push(OP.LOCAL_GET, 0);
-      if (f.offset > 0) code.push(OP.I32_CONST, ...encodeSLEB128(f.offset), OP.I32_ADD);
-      if (f.varType === 'f64') {
-        code.push(OP.F64_LOAD, 0x03, 0x00, OP.F64_STORE, 0x03, 0x00);
-      } else {
-        code.push(OP.I32_LOAD, 0x02, 0x00);
-        const copyFn = gcCopyFnForType(f.varType);
-        if (copyFn !== null) code.push(OP.CALL, ...encodeULEB128(copyFn));
-        code.push(OP.I32_STORE, 0x02, 0x00);
-      }
-    }
-    code.push(OP.LOCAL_GET, 1);
-    codeBodies.push(makeBody([TYPE.I32], code));
+  // Gated open-addressing hash-table Map runtime helpers
+  if (usesMaps) {
+    codeBodies.push(emitMapFindBody(false, FN_HASH_I32, FN_STR_EQ));
+    codeBodies.push(emitMapFindBody(true, FN_HASH_STR, FN_STR_EQ));
+    codeBodies.push(emitHashI32Body());
+    codeBodies.push(emitHashStrBody());
+    codeBodies.push(emitMapNewBody(FN_ALLOC));
+    codeBodies.push(emitMapClearBody());
+    codeBodies.push(emitMapSetBody({ FN_ALLOC, hashFn: FN_HASH_I32, findFn: FN_MAP_FIND_I32, isF64Val: false }));
+    codeBodies.push(emitMapSetBody({ FN_ALLOC, hashFn: FN_HASH_I32, findFn: FN_MAP_FIND_I32, isF64Val: true }));
+    codeBodies.push(emitMapSetBody({ FN_ALLOC, hashFn: FN_HASH_STR, findFn: FN_MAP_FIND_STR, isF64Val: false }));
+    codeBodies.push(emitMapSetBody({ FN_ALLOC, hashFn: FN_HASH_STR, findFn: FN_MAP_FIND_STR, isF64Val: true }));
   }
 
-  // Runtime: __gc_copy_list_<T>(hdr) -> newHdr
+  // Precise copying GC helpers for structs, lists, maps, and FN_GC_RUN
+  for (const sName of structNames) {
+    codeBodies.push(emitGcCopyStructBody({ stDef: ir.structs.get(sName), heapBase, FN_ALLOC, gcCopyFnForType }));
+  }
   for (const lType of gcListTypes) {
     const elemT = listElemType(lType);
-    const isF64 = elemT === 'f64';
-    const copyElemFn = gcCopyFnForType(elemT);
-    // locals: 0=hdr, 1=len, 2=cap, 3=oldData, 4=newHdr, 5=newData, 6=i
-    const code = [
-      OP.LOCAL_GET, 0, OP.I32_CONST, ...encodeSLEB128(heapBase), OP.I32_LT_S,
-      OP.IF, TYPE.VOID, OP.LOCAL_GET, 0, OP.RETURN, OP.END,
-      OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 1,
-      // newCap = max(8, len * 2)
-      OP.LOCAL_GET, 1, OP.I32_CONST, 2, OP.I32_MUL, OP.LOCAL_TEE, 2,
-      OP.I32_CONST, 8, OP.I32_LT_S,
-      OP.IF, TYPE.VOID, OP.I32_CONST, 8, OP.LOCAL_SET, 2, OP.END,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 8, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.LOCAL_SET, 3,
-      OP.I32_CONST, 12, OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_TEE, 4,
-      OP.LOCAL_GET, 1, OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 4, OP.I32_CONST, 4, OP.I32_ADD, OP.LOCAL_GET, 2, OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 2, OP.I32_CONST, isF64 ? 8 : 4, OP.I32_MUL, OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_SET, 5,
-      OP.LOCAL_GET, 4, OP.I32_CONST, 8, OP.I32_ADD, OP.LOCAL_GET, 5, OP.I32_STORE, 0x02, 0x00,
-      OP.I32_CONST, 0, OP.LOCAL_SET, 6,
-      OP.BLOCK, TYPE.VOID, OP.LOOP, TYPE.VOID,
-        OP.LOCAL_GET, 6, OP.LOCAL_GET, 1, OP.I32_GE_S, OP.BR_IF, 1,
-        OP.LOCAL_GET, 5, OP.LOCAL_GET, 6, OP.I32_CONST, isF64 ? 3 : 2, OP.I32_SHL, OP.I32_ADD,
-        OP.LOCAL_GET, 3, OP.LOCAL_GET, 6, OP.I32_CONST, isF64 ? 3 : 2, OP.I32_SHL, OP.I32_ADD,
-        ...(isF64
-          ? [OP.F64_LOAD, 0x03, 0x00, OP.F64_STORE, 0x03, 0x00]
-          : [
-              OP.I32_LOAD, 0x02, 0x00,
-              ...(copyElemFn !== null ? [OP.CALL, ...encodeULEB128(copyElemFn)] : []),
-              OP.I32_STORE, 0x02, 0x00
-            ]),
-        OP.LOCAL_GET, 6, OP.I32_CONST, 1, OP.I32_ADD, OP.LOCAL_SET, 6,
-        OP.BR, 0,
-      OP.END, OP.END,
-      OP.LOCAL_GET, 4
-    ];
-    codeBodies.push(makeBody([TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], code));
+    codeBodies.push(emitGcCopyListBody({ elemT, heapBase, FN_ALLOC, copyElemFn: gcCopyFnForType(elemT) }));
   }
-
-  // Runtime: __gc_copy_map_<K>_<V>(hdr) -> newHdr
   for (const mType of gcMapTypes) {
     const [kT, vT] = mapTypes(mType);
-    const kListFn = gcListFnIndex.get(`List<${kT}>`);
-    const vListFn = gcListFnIndex.get(`List<${vT}>`);
-    codeBodies.push(makeBody([TYPE.I32], [
-      OP.LOCAL_GET, 0, OP.I32_CONST, ...encodeSLEB128(heapBase), OP.I32_LT_S,
-      OP.IF, TYPE.VOID, OP.LOCAL_GET, 0, OP.RETURN, OP.END,
-      OP.I32_CONST, 8, OP.CALL, ...encodeULEB128(FN_ALLOC), OP.LOCAL_SET, 1,
-      OP.LOCAL_GET, 1,
-      OP.LOCAL_GET, 0, OP.I32_LOAD, 0x02, 0x00, OP.CALL, ...encodeULEB128(kListFn),
-      OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 1, OP.I32_CONST, 4, OP.I32_ADD,
-      OP.LOCAL_GET, 0, OP.I32_CONST, 4, OP.I32_ADD, OP.I32_LOAD, 0x02, 0x00, OP.CALL, ...encodeULEB128(vListFn),
-      OP.I32_STORE, 0x02, 0x00,
-      OP.LOCAL_GET, 1
-    ]));
+    codeBodies.push(emitGcCopyMapBody({
+      isF64Val: vT === 'f64',
+      heapBase,
+      FN_ALLOC,
+      copyKeyFn: gcCopyFnForType(kT),
+      copyValFn: gcCopyFnForType(vT)
+    }));
   }
-
-  // Runtime: FN_GC_RUN() -> liveBytes (Two-semispace precise copying GC!)
-  // locals: 0=toBase, 1=liveBytes
-  {
-    const code = [
-      // toBase = (fromBase == heapBase) ? heapBase + semiSize : heapBase
-      OP.GLOBAL_GET, ...encodeULEB128(fromBaseGlobalIdx),
-      OP.I32_CONST, ...encodeSLEB128(heapBase),
-      OP.I32_EQ,
-      OP.IF, TYPE.I32,
-        OP.I32_CONST, ...encodeSLEB128(heapBase),
-        OP.GLOBAL_GET, ...encodeULEB128(semiSizeGlobalIdx),
-        OP.I32_ADD,
-      OP.ELSE,
-        OP.I32_CONST, ...encodeSLEB128(heapBase),
-      OP.END,
-      OP.LOCAL_TEE, 0,
-      OP.GLOBAL_SET, ...encodeULEB128(heapPtrGlobalIdx)
-    ];
-    for (const st of stateList) {
-      const copyFn = gcCopyFnForType(st.varType);
-      if (copyFn !== null) {
-        code.push(OP.GLOBAL_GET, ...encodeULEB128(st.globalIdx));
-        code.push(OP.CALL, ...encodeULEB128(copyFn));
-        code.push(OP.GLOBAL_SET, ...encodeULEB128(st.globalIdx));
-      }
-    }
-    code.push(
-      OP.LOCAL_GET, 0, OP.GLOBAL_SET, ...encodeULEB128(fromBaseGlobalIdx),
-      OP.GLOBAL_GET, ...encodeULEB128(heapPtrGlobalIdx),
-      OP.LOCAL_GET, 0, OP.I32_SUB
-    );
-    codeBodies.push(makeBody([TYPE.I32], code));
-  }
+  codeBodies.push(emitGcRunBody({ heapBase, heapPtrGlobalIdx, fromBaseGlobalIdx, semiSizeGlobalIdx, stateList: [...stateList, ...gcSafepointRoots], gcCopyFnForType }));
 
   // Runtime: FN_CHECK_INVARIANTS()
   {
@@ -1492,6 +532,7 @@ export function emitWasm(ir) {
   codeBodies.push(makeBody([], [OP.GLOBAL_GET, ...encodeULEB128(cmdPtrGlobalIdx)]));
   codeBodies.push(makeBody([], [OP.I32_CONST, 0, OP.GLOBAL_SET, ...encodeULEB128(cmdPtrGlobalIdx)]));
   codeBodies.push(makeBody([], [OP.LOCAL_GET, 0, OP.GLOBAL_SET, ...encodeULEB128(cmdModeGlobalIdx)]));
+  codeBodies.push(makeBody([], [OP.GLOBAL_GET, ...encodeULEB128(semiSizeGlobalIdx)]));
 
   // A. Emit __sync_slot_<i>() bodies
   const emptyLocals = new Map();
@@ -1598,7 +639,9 @@ export function emitWasm(ir) {
     }
     const { dirtySlots, hasMutations, mutatedStates } = collectDirtySlots(name, fn.body, locals);
     const code = [];
+    currentEmitFnName = name;
     emitStmts(fn.body, locals, code, dirtySlots, hasMutations, mutatedStates);
+    currentEmitFnName = null;
     emitFlushSlots(dirtySlots, hasMutations, mutatedStates, code);
     if (fn.returnType !== 'void') {
       if (fn.returnType === 'f64') code.push(OP.F64_CONST, ...encodeF64(0));
@@ -1663,16 +706,8 @@ export function emitWasm(ir) {
         }
       }
     } else if (isMapType(st.varType)) {
-      const [kT, vT] = mapTypes(st.varType);
-      initCode.push(OP.I32_CONST, 8, OP.CALL, ...encodeULEB128(FN_ALLOC));
-      initCode.push(OP.GLOBAL_SET, ...encodeULEB128(scratchPtrGlobalIdx));
-      initCode.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
-      initCode.push(OP.I32_CONST, 8, OP.I32_CONST, 4, OP.CALL, ...encodeULEB128(FN_LIST_NEW));
-      initCode.push(OP.I32_STORE, 0x02, 0x00);
-      initCode.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx), OP.I32_CONST, 4, OP.I32_ADD);
-      initCode.push(OP.I32_CONST, 8, OP.I32_CONST, vT === 'f64' ? 8 : 4, OP.CALL, ...encodeULEB128(FN_LIST_NEW));
-      initCode.push(OP.I32_STORE, 0x02, 0x00);
-      initCode.push(OP.GLOBAL_GET, ...encodeULEB128(scratchPtrGlobalIdx));
+      const [, vT] = mapTypes(st.varType);
+      initCode.push(OP.I32_CONST, vT === 'f64' ? 8 : 4, OP.CALL, ...encodeULEB128(FN_MAP_NEW));
       initCode.push(OP.GLOBAL_SET, ...encodeULEB128(st.globalIdx));
     }
   }
@@ -1769,6 +804,9 @@ export function emitWasm(ir) {
     [TYPE.I32, 0x01, OP.I32_CONST, 0, OP.END],                                // __cmd_ptr
     [TYPE.I32, 0x01, OP.I32_CONST, 0, OP.END]                                 // __cmd_mode
   );
+  for (let i = 0; i < gcSafepointRoots.length; i++) {
+    globalEntries.push([TYPE.I32, 0x01, OP.I32_CONST, 0, OP.END]);
+  }
 
   const globalPayload = [
     ...encodeULEB128(globalEntries.length),
@@ -1795,7 +833,8 @@ export function emitWasm(ir) {
     { name: '__volt_get_cmd_buf', kind: 0x00, idx: FN_GET_CMD_BUF },
     { name: '__volt_get_cmd_len', kind: 0x00, idx: FN_GET_CMD_LEN },
     { name: '__volt_reset_cmd_buf', kind: 0x00, idx: FN_RESET_CMD_BUF },
-    { name: '__volt_set_cmd_mode', kind: 0x00, idx: FN_SET_CMD_MODE }
+    { name: '__volt_set_cmd_mode', kind: 0x00, idx: FN_SET_CMD_MODE },
+    { name: '__volt_get_semi_size', kind: 0x00, idx: FN_GET_SEMI_SIZE }
   ];
   for (const name of userFnNames) {
     exports.push({ name, kind: 0x00, idx: userFnIndex.get(name) });
@@ -1820,12 +859,34 @@ export function emitWasm(ir) {
     ...VERSION,
     ...makeSection(SEC.TYPE, typePayload),
     ...makeSection(SEC.IMPORT, importPayload),
-    ...makeSection(SEC.FUNCTION, funcPayload),
+    ...makeSection(SEC.FUNCTION, funcPayload)
+  ];
+  if (usesIndirectCalls && userFnNames.length > 0) {
+    const tablePayload = [
+      1, // 1 table
+      TYPE.FUNCREF,
+      0x01, // has max
+      ...encodeULEB128(userFnNames.length),
+      ...encodeULEB128(userFnNames.length)
+    ];
+    sections.push(...makeSection(SEC.TABLE, tablePayload));
+  }
+  sections.push(
     ...makeSection(SEC.MEMORY, memPayload),
     ...makeSection(SEC.GLOBAL, globalPayload),
-    ...makeSection(SEC.EXPORT, exportPayload),
-    ...makeSection(SEC.CODE, codePayload)
-  ];
+    ...makeSection(SEC.EXPORT, exportPayload)
+  );
+  if (usesIndirectCalls && userFnNames.length > 0) {
+    const elemPayload = [
+      1, // 1 active segment
+      0x00, // table 0
+      OP.I32_CONST, 0x00, OP.END,
+      ...encodeULEB128(userFnNames.length),
+      ...userFnNames.flatMap((name) => encodeULEB128(userFnIndex.get(name)))
+    ];
+    sections.push(...makeSection(SEC.ELEMENT, elemPayload));
+  }
+  sections.push(...makeSection(SEC.CODE, codePayload));
 
   if (ir.dataBytes.length > 0) {
     const dataPayload = [

@@ -1,5 +1,5 @@
 const KEYWORDS = new Set([
-  'state', 'shared', 'fn', 'component', 'struct', 'enum', 'match', 'view',
+  'state', 'shared', 'fn', 'async', 'await', 'component', 'struct', 'enum', 'match', 'view',
   'invariant', 'history', 'limit', 'no_history', 'widget', 'uses',
   'style', 'extern', 'import', 'from', 'persist', 'migrate', 'as', 'version',
   'budget', 'test', 'assert', 'agent', 'action', 'worker', 'spawn', 'then', 'key', 'preview',

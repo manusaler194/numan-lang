@@ -24,5 +24,11 @@ jobs:
         run: npm run fuzz
       - name: Build examples
         run: npm run build
+      - name: Explain reactivity & invariants
+        run: npm run explain
+      - name: Audit compiled Wasm capabilities
+        run: npm run audit
       - name: CLI check (JSON)
         run: node bin/volt.mjs check --json examples/todo.volt
+      - name: Verify browser compatibility (zero Node.js imports in src/)
+        run: node -e "import('node:fs').then(fs => { import('node:path').then(path => { const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]); for (const f of walk('src')) { const s = fs.readFileSync(f, 'utf8'); if (/['\"]node:|require\(/.test(s)) throw new Error('Node import in ' + f); } console.log('Browser compatibility OK'); }); })"

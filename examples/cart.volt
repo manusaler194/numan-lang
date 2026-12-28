@@ -70,14 +70,14 @@ test "coupon subtracts 8 when total >= 8" {
 view {
     div(class="card") {
         div(class="header") {
-            h1 { "Volt Cart (Invariant)" }
+            h1 { "NUMAN Cart (Invariant)" }
             span(class="badge") { "Total: $" {total} }
         }
         p(class="muted") {
             "Items: " {items.len()} " | Cupón: -$" {coupon}
         }
         p(class="muted") {
-            "Prueba: Añadir $10 → Cupón -$8 → Quitar ítem 0. El invariante revierte el fallo."
+            "Try: +$10 → Coupon -$8 → Remove #0. Invariant rolls back the negative total!"
         }
         div(class="row") {
             button(on_click=add_item_10) { "+ Item $10" }

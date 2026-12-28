@@ -10,8 +10,7 @@ NUMAN (`v0.4.0`) is an experimental transactional UI language compiled to WebAss
 
 ## Current Technical Limitations (`v0.4.0`)
 
-1. **GC Semispace Threshold:** The two-semispace copying GC runs between events (starting at 16 KB used, 32 KB initial semispace) and does not run mid-loop inside a single huge event.
-2. **No `async`/`await` syntax yet:** Asynchronous network calls use `fetch_text(url, callback)` with `Result<str, str>`.
-3. **No closures/lambdas yet:** Collection filtering uses `for` loops and functions rather than inline lambdas.
-4. **No multiplayer sync (`shared state`) yet:** Listed in `docs/HOJA_DE_RUTA.md` as a future phase once core traction is proven.
-5. **External Security Review Pending:** The bridge security policy (`assertSafeTag`/`assertSafeAttr`) is tested internally, not yet externally audited.
+1. **First-class lambdas without outer local capture:** Named functions and non-capturing lambdas (`fn(T) -> R`, `(x) => expr`) work as first-class values via Wasm `call_indirect`, while outer-local capturing lambdas are supported inside `List<T>` methods (`.map`, `.filter`, `.any`, `.all`, `.count`, `.find`).
+2. **Async I/O primitive:** `async fn` / `await` supports sequential, `if`/`else`, and `while` control flow over `fetch_text(url)`, not arbitrary user-defined promises.
+3. **No multiplayer sync (`shared state`) server yet:** Client-side rollback netcode hooks exist, while a production hosted sync backend remains future work.
+4. **External Security Review Pending:** The hardened bridge security policy (`assertSafeTag`/`assertSafeAttr`/`inject_style`) is tested internally, not yet externally audited.

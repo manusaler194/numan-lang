@@ -4,6 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { compileVoltProject, analyzeVolt, getWebMcpTools, generateTypeDeclarations } from '../src/compiler.mjs';
 import { breakVolt, replayVolt, whyReplay, prerenderVoltHtml } from '../src/breaker.mjs';
+import { formatNuman, fixNuman } from '../src/format.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -110,21 +111,9 @@ if (cmd === 'audit') {
 }
 
 if (cmd === 'fmt' || cmd === 'fix') {
-  let src = readFile(absInput);
-  if (cmd === 'fix') {
-    src = src.replace(/<img\b([^>]*)\bimg\b/g, '$1');
-    src = src.replace(/\bimg\(([^)]*)\)/g, (m, attrs) => {
-      if (/\balt\s*=/.test(attrs)) return m;
-      return `img(${attrs.trim() ? attrs + ', ' : ''}alt="")`;
-    });
-  }
-  const formatted = src
-    .split(/\r?\n/)
-    .map((l) => l.replace(/\s+$/, ''))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trimEnd() + '\n';
-  fs.writeFileSync(absInput, formatted);
+  const src = readFile(absInput);
+  const out = cmd === 'fix' ? fixNuman(src).code : formatNuman(src);
+  fs.writeFileSync(absInput, out);
   console.log(`${cmd === 'fix' ? 'Fixed' : 'Formatted'} ${inputPath}`);
   process.exit(0);
 }
@@ -179,11 +168,16 @@ if (cmd === 'dev') {
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    const escHtml = (s) => String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
     const errBanner = lastBuildError
-      ? `<pre style="background:#7f1d1d;color:#fecaca;padding:1rem;border-radius:8px">${lastBuildError.replace(/</g, '&lt;')}</pre>`
+      ? `<pre style="background:#7f1d1d;color:#fecaca;padding:1rem;border-radius:8px">${escHtml(lastBuildError)}</pre>`
       : '';
     res.end(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>${path.basename(absInput)} — volt dev</title></head>
+<html><head><meta charset="utf-8"><title>${escHtml(path.basename(absInput))} — numan dev</title></head>
 <body>
   ${errBanner}
   <div id="volt-root"></div>
@@ -194,7 +188,7 @@ if (cmd === 'dev') {
   </script>
 </body></html>`);
   });
-  server.listen(port, () => {
+  server.listen(port, '127.0.0.1', () => {
     console.log(`[numan dev] Watching ${inputPath} at http://localhost:${port}`);
   });
 } else {
@@ -346,7 +340,9 @@ class VoltWidget extends HTMLElement {
     this._mounted = true;
     const shadow = this.attachShadow({ mode: 'open' });
     const allowAttr = this.getAttribute('allow');
-    this._volt = await mountVoltBytes(decodeB64(WASM_B64), shadow, allowAttr !== null ? { allow: allowAttr } : {});
+    const mountOpts = { storagePrefix: '${tagName}:' };
+    if (allowAttr !== null) mountOpts.allow = allowAttr;
+    this._volt = await mountVoltBytes(decodeB64(WASM_B64), shadow, mountOpts);
     if (typeof navigator !== 'undefined' && navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
       for (const tool of AGENT_TOOLS) {
         navigator.modelContext.registerTool({

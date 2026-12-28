@@ -61,6 +61,23 @@ export function parse(tokens, source = '') {
         expect('OP', '>');
         return `Result<${okType},${errType}>`;
       }
+      if (tok.value === 'fn') {
+        expect('(');
+        const paramTypes = [];
+        while (peek().type !== ')' && peek().type !== 'EOF') {
+          paramTypes.push(parseType());
+          match(',');
+        }
+        expect(')');
+        expect('ARROW');
+        let retType = 'void';
+        if (peek().type === 'IDENT' && peek().value === 'void') {
+          next();
+        } else {
+          retType = parseType();
+        }
+        return `fn(${paramTypes.join(',')})->${retType}`;
+      }
       if (!['i32', 'f64', 'bool', 'str'].includes(tok.value)) {
         throw err(`Unknown type '${tok.value}'`, tok, 'V0202');
       }
@@ -242,7 +259,15 @@ export function parse(tokens, source = '') {
       expect('}');
       return { kind: 'MapLit', line: tok.line, col: tok.col };
     }
+    if (match('KW', 'await')) {
+      const expr = parsePostfix();
+      return { kind: 'Await', expr, line: tok.line, col: tok.col };
+    }
     if (match('IDENT')) {
+      if (match('FAT_ARROW')) {
+        const body = parseExpr();
+        return { kind: 'Lambda', params: [tok.value], body, line: tok.line, col: tok.col };
+      }
       if (match('(')) {
         const args = [];
         while (peek().type !== ')' && peek().type !== 'EOF') {
@@ -267,6 +292,28 @@ export function parse(tokens, source = '') {
       return { kind: 'Var', name: tok.value, line: tok.line, col: tok.col };
     }
     if (match('(')) {
+      // Detect lambda `(p1, p2, ...) => expr`
+      let look = pos;
+      const lamParams = [];
+      let isLam = false;
+      if (tokens[look]?.type === ')' && tokens[look + 1]?.type === 'FAT_ARROW') {
+        isLam = true;
+      } else if (tokens[look]?.type === 'IDENT') {
+        while (tokens[look]?.type === 'IDENT') {
+          lamParams.push(tokens[look].value);
+          look++;
+          if (tokens[look]?.type === ',') { look++; continue; }
+          break;
+        }
+        if (tokens[look]?.type === ')' && tokens[look + 1]?.type === 'FAT_ARROW') {
+          isLam = true;
+        }
+      }
+      if (isLam) {
+        pos = look + 2; // consume params, ')', '=>'
+        const body = parseExpr();
+        return { kind: 'Lambda', params: lamParams, body, line: tok.line, col: tok.col };
+      }
       const expr = parseExpr();
       expect(')');
       return expr;
@@ -385,11 +432,21 @@ export function parse(tokens, source = '') {
     if (tok.type === 'KW' && tok.value === 'let') {
       next();
       const name = expect('IDENT').value;
-      expect(':');
-      const varType = parseType();
+      let varType = null;
+      if (match(':')) {
+        varType = parseType();
+      }
       expect('=');
       const expr = parseExpr();
+      if (!varType) {
+        varType = expr.kind === 'Await' ? 'Result<str,str>' : 'i32';
+      }
       return { kind: 'Let', name, varType, expr, line: tok.line, col: tok.col };
+    }
+    if (tok.type === 'KW' && tok.value === 'await') {
+      next();
+      const expr = parsePostfix();
+      return { kind: 'AwaitStmt', expr, line: tok.line, col: tok.col };
     }
     if (tok.type === 'KW' && tok.value === 'if') {
       next();
@@ -561,7 +618,10 @@ export function parse(tokens, source = '') {
       const attrs = [];
       if (match('(')) {
         while (peek().type !== ')' && peek().type !== 'EOF') {
-          const key = expect('IDENT').value;
+          const keyTok = peek();
+          const key = (keyTok.type === 'KW' && keyTok.value === 'style')
+            ? next().value
+            : expect('IDENT').value;
           expect('=');
           const valTok = peek();
           if (valTok.type === 'STRING') {
@@ -814,6 +874,26 @@ export function parse(tokens, source = '') {
       }
       const body = parseBlock();
       program.functions.push({ name, params, returnType, body, isWorker: true, line: tok.line, col: tok.col });
+    } else if (tok.type === 'KW' && tok.value === 'async') {
+      next();
+      expect('KW', 'fn');
+      const name = expect('IDENT').value;
+      expect('(');
+      const params = [];
+      while (peek().type !== ')' && peek().type !== 'EOF') {
+        const pName = expect('IDENT').value;
+        expect(':');
+        const pType = parseType();
+        params.push({ name: pName, varType: pType });
+        match(',');
+      }
+      expect(')');
+      let returnType = 'void';
+      if (match('ARROW')) {
+        returnType = parseType();
+      }
+      const body = parseBlock();
+      program.functions.push({ name, params, returnType, body, isAsync: true, line: tok.line, col: tok.col });
     } else if (tok.type === 'KW' && tok.value === 'fn') {
       next();
       const name = expect('IDENT').value;

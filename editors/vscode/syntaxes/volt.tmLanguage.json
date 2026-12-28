@@ -1,13 +1,102 @@
 {
+  "name": "NUMAN",
   "scopeName": "source.volt",
   "patterns": [
-    { "match": "//.*$", "name": "comment.line.double-slash.volt" },
-    { "match": "\"([^\"\\\\]|\\\\.)*\"", "name": "string.quoted.double.volt" },
-    { "match": "\\b(state|fn|component|view|let|if|else|while|for|in|return)\\b", "name": "keyword.control.volt" },
-    { "match": "\\b(i32|f64|bool|str|List)\\b", "name": "storage.type.volt" },
-    { "match": "\\b(true|false)\\b", "name": "constant.language.volt" },
-    { "match": "\\b\\d+(\\.\\d+)?\\b", "name": "constant.numeric.volt" },
-    { "match": "\\b(to_f64|to_i32|str_len)\\b", "name": "support.function.builtin.volt" },
-    { "match": "\\b([A-Z][A-Za-z0-9_]*)\\b", "name": "entity.name.type.component.volt" }
-  ]
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#operators" },
+    { "include": "#numbers" },
+    { "include": "#components" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "match": "//.*$", "name": "comment.line.double-slash.numan" },
+        { "begin": "/\\*", "end": "\\*/", "name": "comment.block.numan" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.numan",
+          "patterns": [
+            { "match": "\\\\.", "name": "constant.character.escape.numan" },
+            {
+              "begin": "\\{",
+              "end": "\\}",
+              "name": "meta.interpolation.numan",
+              "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.numan" } },
+              "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.numan" } },
+              "patterns": [
+                { "include": "#keywords" },
+                { "include": "#constants" },
+                { "include": "#builtins" },
+                { "include": "#numbers" },
+                { "include": "#operators" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(state|fn|async|await|component|view|struct|enum|match|invariant|history|limit|no_history|widget|uses|style|extern|import|from|persist|migrate|as|version|budget|test|assert|agent|action|confirm|worker|spawn|then|key|preview|shared|let|if|else|while|for|in|return)\\b",
+          "name": "keyword.control.numan"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(i32|f64|bool|str|List|Map|Option|Result|void)\\b",
+          "name": "storage.type.numan"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "match": "\\b(true|false|Some|None|Ok|Err)\\b",
+          "name": "constant.language.numan"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "match": "\\b(to_f64|to_i32|str_len|abs_f64|sqrt_f64|fetch_text|after|every|can_undo|can_redo|undo|redo)\\b",
+          "name": "support.function.builtin.numan"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "match": "=>|->|==|!=|<=|>=|&&|\\|\\|", "name": "keyword.operator.numan" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "match": "\\b\\d+(\\.\\d+)?\\b", "name": "constant.numeric.numan" }
+      ]
+    },
+    "components": {
+      "patterns": [
+        { "match": "\\b([A-Z][A-Za-z0-9_]*)\\b", "name": "entity.name.type.component.numan" }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        { "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()", "name": "entity.name.function.numan" }
+      ]
+    }
+  }
 }

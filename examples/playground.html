@@ -125,7 +125,10 @@
 </head>
 <body>
   <header>
-    <h1>NUMAN Playground (100% Browser Wasm)</h1>
+    <div>
+      <h1>NUMAN Playground (100% Browser Wasm)</h1>
+      <div class="status">Declare what must never happen (<code>invariant "total &gt;= 0" total &gt;= 0</code>) — click <strong>Break it!</strong> to hunt &amp; roll back bugs.</div>
+    </div>
     <div class="toolbar">
       <select id="preset">
         <option value="cart">Shopping Cart (invariant + numan break)</option>
@@ -133,7 +136,8 @@
         <option value="counter">Counter</option>
       </select>
       <button id="btn-run" class="primary">Compile &amp; Run</button>
-      <button id="btn-break" class="danger">Run numan break</button>
+      <button id="btn-break" class="danger">⚡ Break it! (numan break)</button>
+      <button id="btn-replay" style="display:none;">▶ Watch Rollback Live</button>
       <a href="/" class="btn">← Demos</a>
     </div>
   </header>
@@ -149,15 +153,18 @@
     </div>
   </main>
   <script type="module">
-    import { compileVolt } from '/src/compiler.mjs';
-    import { breakVolt } from '/src/breaker.mjs';
-    import { mountVoltBytes } from '/runtime/volt-bridge.mjs';
+    import { compileNuman } from '/src/compiler.mjs';
+    import { breakNuman } from '/src/breaker.mjs';
+    import { mountNumanBytes } from '/runtime/numan-bridge.mjs';
 
     const editor = document.getElementById('editor');
     const preset = document.getElementById('preset');
     const status = document.getElementById('status');
     const appRoot = document.getElementById('app-root');
     const logEl = document.getElementById('log');
+    const replayBtn = document.getElementById('btn-replay');
+    let mountedApp = null;
+    let lastBrokenSteps = null;
 
     const appendLog = (line) => {
       logEl.textContent = (logEl.textContent === 'Waiting for events...' ? '' : logEl.textContent + '\n') + line;
@@ -174,12 +181,14 @@
     const compileAndRun = async () => {
       logEl.textContent = 'Waiting for events...';
       appRoot.innerHTML = '';
+      replayBtn.style.display = 'none';
+      lastBrokenSteps = null;
       try {
         const t0 = performance.now();
-        const wasm = compileVolt(editor.value);
+        const wasm = compileNuman(editor.value);
         const dt = (performance.now() - t0).toFixed(2);
         status.innerHTML = `<span class="ok">Compiled OK</span> — ${wasm.length} bytes Wasm in ${dt} ms`;
-        await mountVoltBytes(wasm, appRoot, {
+        mountedApp = await mountNumanBytes(wasm, appRoot, {
           onPanic: (info) => appendLog(`↩ ROLLBACK — ${info.message}`),
           onEvent: (ev) => {
             if (ev.ok) appendLog(`✓ ${ev.fn}(${ev.args.map((a) => JSON.stringify(a)).join(', ')})`);
@@ -193,21 +202,42 @@
 
     document.getElementById('btn-run').addEventListener('click', compileAndRun);
     document.getElementById('btn-break').addEventListener('click', async () => {
-      logEl.textContent = 'Running numan break (randomized search + shrinking)...';
+      logEl.textContent = 'Running numan break (guided search + shrinking)...';
+      replayBtn.style.display = 'none';
+      lastBrokenSteps = null;
       try {
-        const res = await breakVolt(editor.value, { iterations: 400, maxSteps: 10, seed: 42 });
+        const res = await breakNuman(editor.value, { iterations: 400, maxSteps: 10, seed: 42 });
         if (res.broken) {
+          lastBrokenSteps = res.steps;
+          replayBtn.style.display = 'inline-block';
           const lines = [
             `✗ ${res.error.message}`,
             `Minimal failing sequence (${res.steps.length} steps, found in ${res.tested} runs):`,
-            ...res.steps.map((s, i) => `  ${i + 1}. ${s.fn}(${s.args.map((a) => JSON.stringify(a)).join(', ')})`)
+            ...res.steps.map((s, i) => `  ${i + 1}. ${s.fn}(${s.args.map((a) => JSON.stringify(a)).join(', ')})`),
+            '',
+            'Click "▶ Watch Rollback Live" to execute these steps and see the atomic rollback!'
           ];
           logEl.textContent = lines.join('\n');
         } else {
-          logEl.textContent = `✓ No failure found in ${res.tested} randomized runs.`;
+          logEl.textContent = `✓ No failure found in ${res.tested} guided runs.`;
         }
       } catch (err) {
         logEl.textContent = err.message;
+      }
+    });
+    replayBtn.addEventListener('click', async () => {
+      if (!lastBrokenSteps) return;
+      const steps = lastBrokenSteps;
+      await compileAndRun();
+      lastBrokenSteps = steps;
+      replayBtn.style.display = 'inline-block';
+      for (const s of steps) {
+        await new Promise((r) => setTimeout(r, 350));
+        try {
+          mountedApp?.exports?.[s.fn]?.(...s.args);
+        } catch {
+          // Rollback already logged by onPanic
+        }
       }
     });
     preset.addEventListener('change', () => loadPreset(preset.value));
