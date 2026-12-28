@@ -7,6 +7,8 @@
 
 **A small, zero-dependency UI language that compiles directly to WebAssembly (`.wasm`) with atomic event transactions, invariants, automatic rollback, Undo/Redo, and `numan break`.**
 
+> **[Try Live Browser Playground](https://manusaler194.github.io/numan-lang/playground/)** · **[Landing](https://manusaler194.github.io/numan-lang/)** · **[Interactive Tour](https://manusaler194.github.io/numan-lang/tutorial/)** · **[Web Component Widget](https://manusaler194.github.io/numan-lang/widget/)** · **[3-Col Benchmark](https://manusaler194.github.io/numan-lang/demos/)**
+
 ![NUMAN Browser Playground & numan break](docs/playground-preview.png)
 
 ```volt
