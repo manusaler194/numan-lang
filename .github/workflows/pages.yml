@@ -36,7 +36,7 @@ jobs:
           const base = process.env.BASE_PATH;
           const site = path.resolve("_site");
           fs.mkdirSync(site, { recursive: true });
-          for (const dir of ["src", "runtime", "dist"]) {
+          for (const dir of ["src", "runtime", "dist", "examples"]) {
             fs.cpSync(dir, path.join(site, dir), { recursive: true });
           }
           const rewrite = (html, isLanding = false) => {
@@ -51,7 +51,9 @@ jobs:
               .replaceAll("\"/runtime/", `"${base}/runtime/`)
               .replaceAll("\x27/runtime/", `\x27${base}/runtime/`)
               .replaceAll("\"/dist/", `"${base}/dist/`)
-              .replaceAll("\x27/dist/", `\x27${base}/dist/`);
+              .replaceAll("\x27/dist/", `\x27${base}/dist/`)
+              .replaceAll("\"/examples/", `"${base}/examples/`)
+              .replaceAll("\x27/examples/", `\x27${base}/examples/`);
             return out;
           };
           fs.writeFileSync(path.join(site, "index.html"), rewrite(fs.readFileSync("examples/landing.html", "utf8"), true));
