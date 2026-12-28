@@ -1,0 +1,13 @@
+{
+  "scopeName": "source.volt",
+  "patterns": [
+    { "match": "//.*$", "name": "comment.line.double-slash.volt" },
+    { "match": "\"([^\"\\\\]|\\\\.)*\"", "name": "string.quoted.double.volt" },
+    { "match": "\\b(state|fn|component|view|let|if|else|while|for|in|return)\\b", "name": "keyword.control.volt" },
+    { "match": "\\b(i32|f64|bool|str|List)\\b", "name": "storage.type.volt" },
+    { "match": "\\b(true|false)\\b", "name": "constant.language.volt" },
+    { "match": "\\b\\d+(\\.\\d+)?\\b", "name": "constant.numeric.volt" },
+    { "match": "\\b(to_f64|to_i32|str_len)\\b", "name": "support.function.builtin.volt" },
+    { "match": "\\b([A-Z][A-Za-z0-9_]*)\\b", "name": "entity.name.type.component.volt" }
+  ]
+}

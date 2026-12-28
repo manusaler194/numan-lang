@@ -1,0 +1,27 @@
+{
+  "name": "numan-lang-vscode",
+  "displayName": "NUMAN Language",
+  "description": "Syntax highlighting and LSP support (diagnostics, completion, definition, hover, rename) for NUMAN (.numan, .volt)",
+  "version": "0.4.0",
+  "engines": { "vscode": "^1.75.0" },
+  "activationEvents": ["onLanguage:volt"],
+  "main": "./extension.js",
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "volt",
+        "aliases": ["NUMAN", "numan", "Volt", "volt"],
+        "extensions": [".numan", ".volt"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "volt",
+        "scopeName": "source.volt",
+        "path": "./syntaxes/volt.tmLanguage.json"
+      }
+    ]
+  }
+}

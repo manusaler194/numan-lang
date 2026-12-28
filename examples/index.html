@@ -1,0 +1,184 @@
+﻿<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>NUMAN Language — Wasm Demos &amp; Honest Benchmark</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem 1rem;
+      gap: 1.5rem;
+      margin: 0;
+    }
+    .topbar {
+      display: flex;
+      gap: 1rem;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .topbar a {
+      background: #38bdf8;
+      color: #0f172a;
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.5rem;
+      justify-content: center;
+      align-items: flex-start;
+      max-width: 1280px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 1.5rem;
+      min-width: 330px;
+      max-width: 400px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.4);
+    }
+    .header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; }
+    h1 { margin: 0 0 0.65rem 0; font-size: 1.25rem; color: #38bdf8; }
+    .badge {
+      background: #0ea5e922;
+      border: 1px solid #38bdf866;
+      color: #7dd3fc;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    .muted { color: #94a3b8; font-size: 0.86rem; margin: 0.35rem 0; }
+    .val { font-weight: 700; color: #facc15; font-size: 1.1rem; }
+    .row { display: flex; gap: 0.5rem; margin-top: 0.9rem; flex-wrap: wrap; }
+    input[type="text"] {
+      flex: 1;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #475569;
+      border-radius: 8px;
+      padding: 0.45rem 0.7rem;
+      font-size: 0.9rem;
+    }
+    button {
+      background: #38bdf8;
+      color: #0f172a;
+      border: none;
+      border-radius: 8px;
+      padding: 0.45rem 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button:hover:not(:disabled) { background: #7dd3fc; }
+    button.secondary { background: #334155; color: #e2e8f0; }
+    button.del { background: #ef4444; color: #fff; padding: 0.2rem 0.55rem; }
+    .list { list-style: none; padding: 0; margin: 0.85rem 0 0 0; display: flex; flex-direction: column; gap: 0.45rem; }
+    .todo-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #0f172a;
+      padding: 0.5rem 0.7rem;
+      border-radius: 8px;
+      border: 1px solid #334155;
+    }
+    .todo-label { display: flex; align-items: center; gap: 0.55rem; cursor: pointer; }
+    .todo-done { text-decoration: line-through; opacity: 0.55; }
+    .empty { color: #94a3b8; font-style: italic; margin-top: 0.85rem; }
+    .bench-out {
+      margin-top: 0.85rem;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 0.75rem;
+      font-family: ui-monospace, monospace;
+      font-size: 0.82rem;
+      line-height: 1.5;
+      white-space: pre-line;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <span><strong>NUMAN v0.4.0</strong> — Transactional Wasm UI</span>
+    <a href="/playground">Playground &amp; numan break</a>
+    <a href="/tutorial">Tour of NUMAN (Tutorial)</a>
+    <a href="/widget">Web Component (&lt;volt-cart&gt;)</a>
+  </div>
+  <div class="grid">
+    <div id="cart-app"></div>
+    <div id="todo-app"></div>
+    <div id="counter-app"></div>
+    <div class="card">
+      <h1>Honest 3-Column Benchmark</h1>
+      <p class="muted">Mide <strong>100,000</strong> incrementos con el mismo trabajo (batching al final) frente a VDOM ingenuo:</p>
+      <button id="run-bench">Run 100k Benchmark</button>
+      <div id="bench-out" class="bench-out">Pulsa el botón para medir en tu navegador...</div>
+      <div id="cart-log" class="bench-out" style="margin-top:0.65rem;">Cart rollback log: listo.</div>
+    </div>
+  </div>
+  <script type="module">
+    import { mountVolt } from '/runtime/volt-bridge.mjs';
+    const cartLog = document.getElementById('cart-log');
+    await mountVolt('/dist/cart.wasm', document.getElementById('cart-app'), {
+      onPanic: (info) => {
+        cartLog.textContent = `↩ ROLLBACK: ${info.message}`;
+      }
+    });
+    await mountVolt('/dist/todo.wasm', document.getElementById('todo-app'));
+    const counter = await mountVolt('/dist/counter.wasm', document.getElementById('counter-app'));
+
+    document.getElementById('run-bench').addEventListener('click', () => {
+      // 1. NUMAN Wasm (batched)
+      counter.exports.reset();
+      const t0 = performance.now();
+      counter.exports.stress_100k();
+      const voltMs = performance.now() - t0;
+
+      // 2. Plain JS (same batching — apples-to-apples!)
+      let jsCount = 0;
+      const n0 = document.createTextNode('0');
+      const n1 = document.createTextNode('0');
+      const t1 = performance.now();
+      for (let i = 0; i < 100000; i++) jsCount++;
+      n0.nodeValue = String(jsCount);
+      n1.nodeValue = String(jsCount * 2);
+      const plainJsMs = performance.now() - t1;
+
+      // 3. Naive unbatched JS VDOM
+      let vdomCount = 0;
+      const renderVdom = (count) => ({
+        tag: 'div',
+        children: [{ tag: 'span', text: String(count) }, { tag: 'span', text: String(count * 2) }]
+      });
+      let prev = renderVdom(0);
+      const t2 = performance.now();
+      for (let i = 0; i < 100000; i++) {
+        vdomCount++;
+        const next = renderVdom(vdomCount);
+        if (next.children[0].text !== prev.children[0].text) n0.nodeValue = next.children[0].text;
+        if (next.children[1].text !== prev.children[1].text) n1.nodeValue = next.children[1].text;
+        prev = next;
+      }
+      const vdomMs = performance.now() - t2;
+
+      document.getElementById('bench-out').textContent =
+        `NUMAN Wasm (batched):        ${voltMs.toFixed(2)} ms\n` +
+        `Plain JS (same batching):   ${plainJsMs.toFixed(2)} ms\n` +
+        `Naive VDOM (no batching):   ${vdomMs.toFixed(2)} ms\n` +
+        `Note: NUMAN ≈ Plain JS for simple loops; wins on safety & rollback.`;
+    });
+  </script>
+</body>
+</html>
