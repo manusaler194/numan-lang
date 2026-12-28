@@ -7,6 +7,8 @@
 
 **A small, zero-dependency UI language that compiles directly to WebAssembly (`.wasm`) with atomic event transactions, invariants, automatic rollback, Undo/Redo, and `numan break`.**
 
+![NUMAN Browser Playground & numan break](docs/playground-preview.png)
+
 ```volt
 history limit 50
 
