@@ -4,10 +4,10 @@
   "description": "NUMAN — Transactional WebAssembly UI language with invariants, rollback, Undo/Redo, between-event GC, and numan break",
   "type": "module",
   "bin": {
-    "numan": "./bin/volt.mjs",
-    "numan-lsp": "./bin/volt-lsp.mjs",
-    "volt": "./bin/volt.mjs",
-    "volt-lsp": "./bin/volt-lsp.mjs"
+    "numan": "bin/volt.mjs",
+    "numan-lsp": "bin/volt-lsp.mjs",
+    "volt": "bin/volt.mjs",
+    "volt-lsp": "bin/volt-lsp.mjs"
   },
   "scripts": {
     "test": "node test/run.mjs",
