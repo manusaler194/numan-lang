@@ -1,0 +1,82 @@
+name: Deploy NUMAN Playground to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run tests & build Wasm demos
+        run: |
+          npm test
+          npm run build
+      - name: Assemble static site for GitHub Pages
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}
+        run: |
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const base = process.env.BASE_PATH;
+          const site = path.resolve("_site");
+          fs.mkdirSync(site, { recursive: true });
+          for (const dir of ["src", "runtime", "dist"]) {
+            fs.cpSync(dir, path.join(site, dir), { recursive: true });
+          }
+          const rewrite = (html, isLanding = false) => {
+            let out = html
+              .replaceAll("href=\"/playground\"", `href="${base}/playground/"`)
+              .replaceAll("href=\"/tutorial\"", `href="${base}/tutorial/"`)
+              .replaceAll("href=\"/widget\"", `href="${base}/widget/"`)
+              .replaceAll("href=\"/landing\"", `href="${base}/"`)
+              .replaceAll("href=\"/\"", isLanding ? `href="${base}/demos/"` : `href="${base}/demos/"`)
+              .replaceAll("\"/src/", `"${base}/src/`)
+              .replaceAll("\x27/src/", `\x27${base}/src/`)
+              .replaceAll("\"/runtime/", `"${base}/runtime/`)
+              .replaceAll("\x27/runtime/", `\x27${base}/runtime/`)
+              .replaceAll("\"/dist/", `"${base}/dist/`)
+              .replaceAll("\x27/dist/", `\x27${base}/dist/`);
+            return out;
+          };
+          fs.writeFileSync(path.join(site, "index.html"), rewrite(fs.readFileSync("examples/landing.html", "utf8"), true));
+          for (const [src, dest] of [
+            ["examples/playground.html", "playground/index.html"],
+            ["examples/tutorial.html", "tutorial/index.html"],
+            ["examples/widget.html", "widget/index.html"],
+            ["examples/index.html", "demos/index.html"]
+          ]) {
+            const outPath = path.join(site, dest);
+            fs.mkdirSync(path.dirname(outPath), { recursive: true });
+            fs.writeFileSync(outPath, rewrite(fs.readFileSync(src, "utf8")));
+          }
+          '
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
