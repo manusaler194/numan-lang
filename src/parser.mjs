@@ -1,4 +1,4 @@
-import { tokenize, VoltError } from './lexer.mjs';
+import { tokenize, NumanError } from './lexer.mjs';
 
 /**
  * Recursive-descent parser for Volt source tokens.
@@ -11,7 +11,7 @@ export function parse(tokens, source = '') {
   const peek = (offset = 0) => tokens[pos + offset] || tokens[tokens.length - 1];
   const next = () => tokens[pos++];
 
-  const err = (msg, tok = peek(), code = 'V0201') => new VoltError(msg, tok.line, tok.col, source, code);
+  const err = (msg, tok = peek(), code = 'N0201') => new NumanError(msg, tok.line, tok.col, source, code);
 
   const expect = (type, value = null) => {
     const tok = peek();
@@ -79,7 +79,7 @@ export function parse(tokens, source = '') {
         return `fn(${paramTypes.join(',')})->${retType}`;
       }
       if (!['i32', 'f64', 'bool', 'str'].includes(tok.value)) {
-        throw err(`Unknown type '${tok.value}'`, tok, 'V0202');
+        throw err(`Unknown type '${tok.value}'`, tok, 'N0202');
       }
       return tok.value;
     }
@@ -87,7 +87,7 @@ export function parse(tokens, source = '') {
       next();
       return tok.value;
     }
-    throw err(`Expected type, got '${tok.value || tok.type}'`, tok, 'V0202');
+    throw err(`Expected type, got '${tok.value || tok.type}'`, tok, 'N0202');
   };
 
   const parseInlineExpr = (innerSrc, line, col) => {

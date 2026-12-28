@@ -114,7 +114,7 @@
     <span><strong>NUMAN v0.4.0</strong> — Transactional Wasm UI</span>
     <a href="/playground">Playground &amp; numan break</a>
     <a href="/tutorial">Tour of NUMAN (Tutorial)</a>
-    <a href="/widget">Web Component (&lt;volt-cart&gt;)</a>
+    <a href="/widget">Web Component (&lt;numan-cart&gt;)</a>
   </div>
   <div class="grid">
     <div id="cart-app"></div>
@@ -129,15 +129,15 @@
     </div>
   </div>
   <script type="module">
-    import { mountVolt } from '/runtime/volt-bridge.mjs';
+    import { mountNuman } from '/runtime/numan-bridge.mjs';
     const cartLog = document.getElementById('cart-log');
-    await mountVolt('/dist/cart.wasm', document.getElementById('cart-app'), {
+    await mountNuman('/dist/cart.wasm', document.getElementById('cart-app'), {
       onPanic: (info) => {
         cartLog.textContent = `↩ ROLLBACK: ${info.message}`;
       }
     });
-    await mountVolt('/dist/todo.wasm', document.getElementById('todo-app'));
-    const counter = await mountVolt('/dist/counter.wasm', document.getElementById('counter-app'));
+    await mountNuman('/dist/todo.wasm', document.getElementById('todo-app'));
+    const counter = await mountNuman('/dist/counter.wasm', document.getElementById('counter-app'));
 
     document.getElementById('run-bench').addEventListener('click', () => {
       // 1. NUMAN Wasm (batched)

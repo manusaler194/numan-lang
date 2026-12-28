@@ -27,22 +27,22 @@ All NUMAN code executes inside **event transactions**:
 
 ## 3. Built-in Concurrency, Network, Async & Timers
 
-- `worker fn name(...) -> T`: compiler-enforced pure functions (no `state` access `[V0390]`), executed in a Web Worker via `spawn fn(arg) then callback`.
+- `worker fn name(...) -> T`: compiler-enforced pure functions (no `state` access `[N0390]`), executed in a Web Worker via `spawn fn(arg) then callback`.
 - `async fn name(...)`: lowers `await fetch_text(url)` (sequential, inside `if`/`else`, or inside `while` loops) into independent atomic transaction phases via continuation-passing, persisting locals across `await` boundaries.
 - `fetch_text(url, callback)`: asynchronous fetch delivering `Result<str, str>` into `callback` as an atomic transaction.
 - `after(ms, callback)` / `every(ms, callback)`: timers delivering callbacks as atomic transactions.
 
 ## 4. Components & Lambdas
 
-- **Bounded Recursive Components:** Components may invoke themselves recursively when guarded by `if`, up to `max_depth` (default `8`). Unguarded recursion is rejected with `[V0380]`.
+- **Bounded Recursive Components:** Components may invoke themselves recursively when guarded by `if`, up to `max_depth` (default `8`). Unguarded recursion is rejected with `[N0380]`.
 - **First-Class Functions & Lambdas:** `fn(T1, T2) -> R` function types, function references, and `(x) => expr` / `(a, b) => expr` lambdas compile to Wasm `call_indirect` table calls; `List<T>` methods (`.map`, `.filter`, `.any`, `.all`, `.count`, `.find`) compile to zero-overhead inline loops with outer local capture.
 - **Intra-Event GC Safepoints:** Loops (`while`, `for`) include typed shadow-root GC safepoints so long-running single-event loops stay flat in memory.
 
 ## 5. Safety, Budgets & Persistence
 
 - `invariant "msg" expr`: checked after every mutating event; triggers rollback on failure.
-- `budget { wasm_size: N KB, memory: M KB }`: compile-time binary size check (`[V0501]`) and runtime heap limit check (`volt_panic(4)`).
-- `persist stateName as "key" version N`: `localStorage` persistence with `volt.schema.lock` schema verification (`[V0401]`).
+- `budget { wasm_size: N KB, memory: M KB }`: compile-time binary size check (`[N0501]`) and runtime heap limit check (`numan_panic(4)`).
+- `persist stateName as "key" version N`: `localStorage` persistence with `numan.schema.lock` schema verification (`[N0401]`).
 - `style { ... }`: component/Shadow-DOM scoped CSS (hardened against `@import`, `expression(`, `behavior:`, and obfuscated `javascript:`/`vbscript:` URLs).
 - `extern fn name(...) -> T`: typed JS interop imports.
 - `agent action fn(...) "desc"`: agent-ready action metadata.

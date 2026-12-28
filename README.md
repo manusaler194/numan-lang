@@ -68,7 +68,7 @@ npm run dev
 | `http://localhost:4321/playground` | **In-Browser Wasm Compiler**, `⚡ Break it!`, and **Watch Rollback Live** |
 | `http://localhost:4321/landing` | Overview & 10-second pitch |
 | `http://localhost:4321/tutorial` | Interactive Tour of NUMAN |
-| `http://localhost:4321/widget` | Isolated Shadow DOM `<volt-cart>` Web Component |
+| `http://localhost:4321/widget` | Isolated Shadow DOM `<numan-cart>` Web Component |
 | `http://localhost:4321` | Live Demos & Honest 3-Column Benchmark |
 
 ---
@@ -85,8 +85,8 @@ npm run dev
 - **Types:** `i32`, `f64`, `bool`, `str` (with `{expr}` interpolation), `List<T>`, `Map<K, V>` (open-addressing hash table with FNV-1a/Knuth hashing & automatic rehash, tree-shaken when unused), `Option<T>`, `Result<T, E>`, `struct`, `enum` with exhaustive `match`, and first-class `fn(T) -> R` (`call_indirect`).
 - **Lambdas:** `(x) => expr` and `(a, b) => expr` — zero-overhead inline loops on `List<T>` (`.map`, `.filter`, `.any`, `.all`, `.count`, `.find` with outer capture) and first-class function values.
 - **Transactional `async fn` / `await`:** Supports sequential, `if`/`else`, and `while` control flow over `fetch_text(url)`, lowering each phase into independent atomic transactions.
-- **Pure Web Workers:** `worker fn` enforces compile-time purity (`[V0390]`) and runs off the main thread via `spawn fn(arg) then callback`.
-- **Components & Styling:** Reusable components with local state, bounded recursive components (`if`-guarded, configurable `max_depth`), scoped `style { ... }`, `extern fn` JS interop, multi-file `import`, `persist` + `migrate` (`volt.schema.lock`), `budget { wasm_size, memory }`, and inline `test "..." { assert ... }`.
+- **Pure Web Workers:** `worker fn` enforces compile-time purity (`[N0390]`) and runs off the main thread via `spawn fn(arg) then callback`.
+- **Components & Styling:** Reusable components with local state, bounded recursive components (`if`-guarded, configurable `max_depth`), scoped `style { ... }`, `extern fn` JS interop, multi-file `import`, `persist` + `migrate` (`numan.schema.lock`), `budget { wasm_size, memory }`, and inline `test "..." { assert ... }`.
 - **Dynamic Disjoint Copying GC:** Runs between events and at intra-event loop safepoints (with typed shadow-root globals), growing `semiSize` dynamically and preventing overlapping copies even on large single-event allocations.
 
 ---
@@ -95,10 +95,10 @@ npm run dev
 
 | Tool | Location | Capabilities |
 |---|---|---|
-| **CLI (`numan` / `volt`)** | [`bin/volt.mjs`](bin/volt.mjs) | `build` (`wasm`, `web-component`, `static-html`), `dev`, `check [--json]`, `test`, `break [--network chaos]`, `replay`, `explain [--html]`, `why`, `audit`, `fmt`, `fix`, `new` |
-| **LSP Server (`numan-lsp`)** | [`bin/volt-lsp.mjs`](bin/volt-lsp.mjs) | Diagnostics, completion, go-to-definition, hover, rename, formatting, quick-fix code actions, document symbols |
+| **CLI (`numan`)** | [`bin/numan.mjs`](bin/numan.mjs) | `build` (`wasm`, `web-component`, `static-html`), `dev`, `check [--json]`, `test`, `break [--network chaos]`, `replay`, `explain [--html]`, `why`, `audit`, `fmt`, `fix`, `new` |
+| **LSP Server (`numan-lsp`)** | [`bin/numan-lsp.mjs`](bin/numan-lsp.mjs) | Diagnostics, completion, go-to-definition, hover, rename, formatting, quick-fix code actions, document symbols |
 | **VS Code Extension** | [`editors/vscode/`](editors/vscode/) | TextMate syntax highlighting for `.numan` / `.volt` + LSP client |
-| **Vite Plugin** | [`packages/vite-plugin-volt/`](packages/vite-plugin-volt/) | Direct `.numan`/`.volt` imports, recursive `import` watching (`addWatchFile`), HMR |
+| **Vite Plugin** | [`packages/vite-plugin-numan/`](packages/vite-plugin-numan/) | Direct `.numan`/`.volt` imports, recursive `import` watching (`addWatchFile`), HMR |
 | **Browser Compiler** | [`src/compiler.mjs`](src/compiler.mjs) | `src/` has **zero Node.js dependencies** — compiles & runs `numan break` directly in the browser |
 
 ---
@@ -109,9 +109,9 @@ Compiled with `npm run build`:
 
 | Example | Compiled `.wasm` Size |
 |---|---|
-| `examples/counter.volt` | **3,976 bytes** |
-| `examples/todo.volt` | **5,768 bytes** |
-| `examples/cart.volt` | **6,161 bytes** |
+| `examples/counter.numan` | **3,976 bytes** |
+| `examples/todo.numan` | **5,768 bytes** |
+| `examples/cart.numan` | **6,161 bytes** |
 | `dist/cart-widget.js` | **45,188 bytes** (standalone Shadow DOM Web Component + `.d.ts`) |
 
 Run `npm test` to reproduce the **3-column benchmark** (100,000 increments) in Node, or open `http://localhost:4321` in your browser:
@@ -131,7 +131,7 @@ npm test                                      # 37 test suites (safety, GC, roll
 npm run fuzz                                  # 5,000 grammar-fuzzed programs validated + 500 executed in runtime
 npm run build                                 # Build counter.wasm, todo.wasm, cart.wasm, cart-widget.js + .d.ts
 npm run break                                 # Automatically find & shrink the cart invariant bug
-npm run explain                               # Print static reactivity & invariant graph for examples/todo.volt
+npm run explain                               # Print static reactivity & invariant graph for examples/todo.numan
 npm run audit                                 # Audit compiled .wasm imports & capabilities
 ```
 
@@ -139,7 +139,7 @@ npm run audit                                 # Audit compiled .wasm imports & c
 
 ## Security & Documentation
 
-- **Hardened Bridge Policy ([`runtime/volt-bridge.mjs`](runtime/volt-bridge.mjs)):** Blocks unsafe tags (`script`, `iframe`, `object`, `embed`, `meta`, `link`, `style`, `template`, `foreignobject`, etc.), `on*` / `srcdoc` attributes, obfuscated/escaped `javascript:` / `vbscript:` / `data:text/html` / `data:image/svg+xml` URLs, unsafe CSS (`@import`, `expression(`, `behavior:`, CSS escapes, external `url()` when network is restricted), arbitrary boolean DOM property writes (`set_prop_bool` allowlist), excessive timers/workers, out-of-bounds Wasm memory reads, and `__volt_alloc` integer wraparound.
+- **Hardened Bridge Policy ([`runtime/numan-bridge.mjs`](runtime/numan-bridge.mjs)):** Blocks unsafe tags (`script`, `iframe`, `object`, `embed`, `meta`, `link`, `style`, `template`, `foreignobject`, etc.), `on*` / `srcdoc` attributes, obfuscated/escaped `javascript:` / `vbscript:` / `data:text/html` / `data:image/svg+xml` URLs, unsafe CSS (`@import`, `expression(`, `behavior:`, CSS escapes, external `url()` when network is restricted), arbitrary boolean DOM property writes (`set_prop_bool` allowlist), excessive timers/workers, out-of-bounds Wasm memory reads, and `__numan_alloc` integer wraparound.
 - **Note:** External security review for untrusted third-party `.wasm` widgets is still pending before production claims.
 - Further reading:
   - [`docs/SPEC.md`](docs/SPEC.md) — Language & execution model specification

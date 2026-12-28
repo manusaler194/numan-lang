@@ -16,7 +16,7 @@ const KEYWORDS = new Set([
  * @param {number} col
  * @param {string} [code]
  */
-export function formatError(message, source, line, col = 1, code = 'V0001') {
+export function formatError(message, source, line, col = 1, code = 'N0001') {
   const head = `[${code}] ${message}`;
   if (!source || !line) return head;
   const lines = source.split(/\r?\n/);
@@ -26,8 +26,8 @@ export function formatError(message, source, line, col = 1, code = 'V0001') {
   return `${head}\n  ${' '.repeat(pad)} |\n  ${line} | ${srcLine}\n  ${' '.repeat(pad)} | ${pointer}`;
 }
 
-export class VoltError extends SyntaxError {
-  constructor(message, line = 0, col = 1, source = '', code = 'V0001') {
+export class NumanError extends SyntaxError {
+  constructor(message, line = 0, col = 1, source = '', code = 'N0001') {
     super(source ? formatError(message, source, line, col, code) : `[${code}] ${message} at ${line}:${col}`);
     this.code = code;
     this.rawMessage = message;
@@ -118,7 +118,7 @@ export function tokenize(source) {
         advance();
       }
       if (source[i] !== '"') {
-        throw new VoltError('Unterminated string literal', startLine, startCol, source, 'V0101');
+        throw new NumanError('Unterminated string literal', startLine, startCol, source, 'N0101');
       }
       advance();
       tokens.push({ type: 'STRING', value: str, line: startLine, col: startCol });
@@ -176,7 +176,7 @@ export function tokenize(source) {
             advance();
           }
           if (depth !== 0) {
-            throw new VoltError('Unterminated style block', cssStartLine, cssStartCol, source, 'V0103');
+            throw new NumanError('Unterminated style block', cssStartLine, cssStartCol, source, 'N0103');
           }
           tokens.push({ type: 'STYLE_BLOCK', value: css.trim(), line: cssStartLine, col: cssStartCol });
         }
@@ -184,7 +184,7 @@ export function tokenize(source) {
       continue;
     }
 
-    throw new VoltError(`Unexpected character '${ch}'`, startLine, startCol, source, 'V0102');
+    throw new NumanError(`Unexpected character '${ch}'`, startLine, startCol, source, 'N0102');
   }
 
   tokens.push({ type: 'EOF', value: '', line, col });

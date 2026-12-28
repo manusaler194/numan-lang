@@ -25,7 +25,7 @@ export function evalConstExpr(expr, expectedType, internLenString, enums, err) {
   ) {
     const enumDef = enums.get(expectedType);
     if (!enumDef.variants.has(expr.field)) {
-      throw err(`Enum '${expectedType}' has no variant '${expr.field}'`, expr, 'V0313');
+      throw err(`Enum '${expectedType}' has no variant '${expr.field}'`, expr, 'N0313');
     }
     return enumDef.variants.get(expr.field);
   }
@@ -35,7 +35,7 @@ export function evalConstExpr(expr, expectedType, internLenString, enums, err) {
   if (expr.kind === 'Unary' && expr.op === '-' && (expr.expr.kind === 'FloatLit' || expr.expr.kind === 'IntLit') && expectedType === 'f64') {
     return -expr.expr.value;
   }
-  throw err(`State initializer must be a constant ${expectedType} literal`, expr, 'V0305');
+  throw err(`State initializer must be a constant ${expectedType} literal`, expr, 'N0305');
 }
 
 
@@ -119,7 +119,7 @@ export function createUiExpander({
       }
       if (stack.has(node.tag)) {
         if (!inIf) {
-          throw err(`Recursive component '${node.tag}' is not supported without an 'if' guard`, node, 'V0380');
+          throw err(`Recursive component '${node.tag}' is not supported without an 'if' guard`, node, 'N0380');
         }
         const entry = stack.get(node.tag);
         if (entry.depth >= maxDepth) {
@@ -132,14 +132,14 @@ export function createUiExpander({
       for (const p of comp.params) {
         const attr = node.attrs.find((a) => a.key === p.name);
         if (!attr) {
-          throw err(`Component '${comp.name}' missing prop '${p.name}'`, node, 'V0381');
+          throw err(`Component '${comp.name}' missing prop '${p.name}'`, node, 'N0381');
         }
         if (attr.kind === 'string') {
           bindings.set(p.name, { kind: 'StrLit', value: attr.value, line: attr.line, col: attr.col });
         } else if (attr.kind === 'expr') {
           bindings.set(p.name, attr.expr);
         } else {
-          throw err(`Invalid prop '${p.name}' for component '${comp.name}'`, attr, 'V0382');
+          throw err(`Invalid prop '${p.name}' for component '${comp.name}'`, attr, 'N0382');
         }
       }
       // Instantiate component-local states & functions with unique mangled names

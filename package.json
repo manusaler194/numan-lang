@@ -4,20 +4,18 @@
   "description": "NUMAN — Transactional WebAssembly UI language with invariants, rollback, Undo/Redo, between-event GC, and numan break",
   "type": "module",
   "bin": {
-    "numan": "bin/volt.mjs",
-    "numan-lsp": "bin/volt-lsp.mjs",
-    "volt": "bin/volt.mjs",
-    "volt-lsp": "bin/volt-lsp.mjs"
+    "numan": "bin/numan.mjs",
+    "numan-lsp": "bin/numan-lsp.mjs"
   },
   "scripts": {
     "test": "node test/run.mjs",
     "fuzz": "node test/fuzz.mjs",
     "bench": "node test/bench.mjs",
     "dev": "node server.mjs",
-    "build": "node bin/volt.mjs build examples/counter.volt -o dist/counter.wasm && node bin/volt.mjs build examples/todo.volt -o dist/todo.wasm && node bin/volt.mjs build examples/cart.volt -o dist/cart.wasm && node bin/volt.mjs build examples/cart.volt --target web-component -o dist/cart-widget.js",
-    "break": "node bin/volt.mjs break examples/cart.volt",
-    "explain": "node bin/volt.mjs explain examples/todo.volt",
-    "audit": "node bin/volt.mjs audit dist/cart.wasm"
+    "build": "node bin/numan.mjs build examples/counter.numan -o dist/counter.wasm && node bin/numan.mjs build examples/todo.numan -o dist/todo.wasm && node bin/numan.mjs build examples/cart.numan -o dist/cart.wasm && node bin/numan.mjs build examples/cart.numan --target web-component -o dist/cart-widget.js",
+    "break": "node bin/numan.mjs break examples/cart.numan",
+    "explain": "node bin/numan.mjs explain examples/todo.numan",
+    "audit": "node bin/numan.mjs audit dist/cart.wasm"
   },
   "keywords": [
     "webassembly",

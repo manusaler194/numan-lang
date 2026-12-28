@@ -1,7 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { compileVolt } from './src/compiler.mjs';
+import { compileNuman } from './src/compiler.mjs';
 
 const ROOT = path.resolve(import.meta.dirname);
 const MIME = {
@@ -14,9 +14,9 @@ const MIME = {
 };
 
 fs.mkdirSync(path.join(ROOT, 'dist'), { recursive: true });
-const counterWasm = compileVolt(fs.readFileSync(path.join(ROOT, 'examples/counter.volt'), 'utf8'));
-const todoWasm = compileVolt(fs.readFileSync(path.join(ROOT, 'examples/todo.volt'), 'utf8'));
-const cartWasm = compileVolt(fs.readFileSync(path.join(ROOT, 'examples/cart.volt'), 'utf8'));
+const counterWasm = compileNuman(fs.readFileSync(path.join(ROOT, 'examples/counter.numan'), 'utf8'));
+const todoWasm = compileNuman(fs.readFileSync(path.join(ROOT, 'examples/todo.numan'), 'utf8'));
+const cartWasm = compileNuman(fs.readFileSync(path.join(ROOT, 'examples/cart.numan'), 'utf8'));
 fs.writeFileSync(path.join(ROOT, 'dist/counter.wasm'), counterWasm);
 fs.writeFileSync(path.join(ROOT, 'dist/todo.wasm'), todoWasm);
 fs.writeFileSync(path.join(ROOT, 'dist/cart.wasm'), cartWasm);

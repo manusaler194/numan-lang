@@ -95,8 +95,8 @@
     </div>
   </main>
   <script type="module">
-    import { compileVolt } from '/src/compiler.mjs';
-    import { mountVoltBytes } from '/runtime/volt-bridge.mjs';
+    import { compileNuman } from '/src/compiler.mjs';
+    import { mountNumanBytes } from '/runtime/numan-bridge.mjs';
 
     const LESSONS = [
       {
@@ -138,10 +138,10 @@
       app.innerHTML = '';
       log.textContent = 'Log de eventos...';
       try {
-        const wasm = compileVolt(editor.value);
+        const wasm = compileNuman(editor.value);
         status.textContent = `Compiled OK (${wasm.length} bytes Wasm)`;
         status.style.color = '#4ade80';
-        await mountVoltBytes(wasm, app, {
+        await mountNumanBytes(wasm, app, {
           onPanic: (info) => { log.textContent += `\n↩ ROLLBACK: ${info.message}`; },
           onEvent: (ev) => { if (ev.ok) log.textContent += `\n✓ ${ev.fn}()`; }
         });

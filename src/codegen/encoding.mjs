@@ -96,8 +96,8 @@ export const CMD = {
   SET_IF: 6
 };
 
-export function wasmType(voltType) {
-  return voltType === 'f64' ? TYPE.F64 : TYPE.I32;
+export function wasmType(numanType) {
+  return numanType === 'f64' ? TYPE.F64 : TYPE.I32;
 }
 
 export function encodeULEB128(val) {

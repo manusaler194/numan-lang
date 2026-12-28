@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { analyzeVolt } from '../src/compiler.mjs';
+import { analyzeNuman } from '../src/compiler.mjs';
 import { formatNuman, fixNuman } from '../src/format.mjs';
 
-const VOLT_KEYWORDS = [
+const NUMAN_KEYWORDS = [
   'state', 'fn', 'async', 'await', 'component', 'struct', 'enum', 'match', 'view',
   'invariant', 'history', 'limit', 'no_history', 'widget', 'uses',
   'style', 'extern', 'import', 'from', 'persist', 'migrate', 'as', 'version',
@@ -45,14 +45,14 @@ export function createLspSession(emit = () => {}) {
   const validateDoc = (uri, text) => {
     const diagnostics = [];
     try {
-      const ir = analyzeVolt(text);
+      const ir = analyzeNuman(text);
       for (const w of ir.warnings || []) {
         const l0 = Math.max(0, (w.line || 1) - 1);
         diagnostics.push({
           range: { start: { line: l0, character: 0 }, end: { line: l0, character: 80 } },
           severity: 2,
           code: w.code || 'W0001',
-          source: 'volt',
+          source: 'numan',
           message: w.message
         });
       }
@@ -63,8 +63,8 @@ export function createLspSession(emit = () => {}) {
       diagnostics.push({
         range: { start: { line: l0, character: c0 }, end: { line: l0, character: c0 + 10 } },
         severity: 1,
-        code: err.code || 'V0001',
-        source: 'volt',
+        code: err.code || 'N0001',
+        source: 'numan',
         message: err.rawMessage || err.message
       });
       const prev = docs.get(uri);
@@ -119,7 +119,7 @@ export function createLspSession(emit = () => {}) {
 
     if (msg.method === 'textDocument/completion') {
       const doc = docs.get(msg.params.textDocument.uri);
-      const items = VOLT_KEYWORDS.map((k) => ({ label: k, kind: 14 }));
+      const items = NUMAN_KEYWORDS.map((k) => ({ label: k, kind: 14 }));
       if (doc?.ir) {
         for (const [name, st] of doc.ir.states.entries()) {
           items.push({ label: name, kind: 6, detail: `state ${st.varType}` });

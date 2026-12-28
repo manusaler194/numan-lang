@@ -82,7 +82,7 @@ function collectDecls(stmts, out) {
  * Lowers `async fn` declarations with arbitrary `await fetch_text(url)`
  * (sequential, inside `if`/`else`, or inside `while` loops) into atomic
  * continuation-passing transaction phases.
- * Rejects `await` outside `async fn` with `V0395`.
+ * Rejects `await` outside `async fn` with `N0395`.
  */
 export function lowerAsyncFunctions({ program, states, getNextGlobalIdx, internLenString, err }) {
   const extraAsyncFns = [];
@@ -91,7 +91,7 @@ export function lowerAsyncFunctions({ program, states, getNextGlobalIdx, internL
     if (!fn.isAsync) {
       const badAwait = findFirstAwait(fn.body);
       if (badAwait) {
-        throw err(`'await' can only be used inside an 'async fn'`, badAwait, 'V0395');
+        throw err(`'await' can only be used inside an 'async fn'`, badAwait, 'N0395');
       }
       continue;
     }
@@ -136,7 +136,7 @@ export function lowerAsyncFunctions({ program, states, getNextGlobalIdx, internL
       if (s.kind === 'AwaitStmt' || isDirectAssignAwait) {
         const awaitExpr = isDirectAssignAwait ? s.expr.expr : s.expr;
         if (!awaitExpr || awaitExpr.kind !== 'Call' || awaitExpr.name !== 'fetch_text' || awaitExpr.args.length !== 1) {
-          throw err(`'await' currently supports fetch_text(url)`, s, 'V0396');
+          throw err(`'await' currently supports fetch_text(url)`, s, 'N0396');
         }
         const contName = `__async_cont_${fn.name}_${stepId++}`;
         const resParam = `__await_res_${stepId}`;
@@ -225,7 +225,7 @@ export function lowerAsyncFunctions({ program, states, getNextGlobalIdx, internL
         return [...before, loopCall];
       }
 
-      throw err(`Unsupported 'await' placement`, s, 'V0396');
+      throw err(`Unsupported 'await' placement`, s, 'N0396');
     };
 
     const paramSaves = fn.params.map((p) => ({

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { compileVoltProject } from '../../src/compiler.mjs';
+import { compileNumanProject } from '../../src/compiler.mjs';
 
 /**
  * Vite plugin for importing `.numan` / `.volt` files directly:
@@ -24,11 +24,11 @@ export default function numanPlugin() {
         return fs.readFileSync(p, 'utf8');
       };
       const resolvePath = (from, rel) => path.resolve(path.dirname(from), rel);
-      const { wasm } = compileVoltProject(id, readFile, resolvePath);
+      const { wasm } = compileNumanProject(id, readFile, resolvePath);
       const b64 = Buffer.from(wasm).toString('base64');
       return {
         code: `
-import { mountNumanBytes } from 'numan-lang/runtime/volt-bridge.mjs';
+import { mountNumanBytes } from 'numan-lang/runtime/numan-bridge.mjs';
 const b64 = "${b64}";
 const bin = atob(b64);
 const bytes = new Uint8Array(bin.length);

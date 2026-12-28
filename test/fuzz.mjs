@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { compileNuman } from '../src/compiler.mjs';
 
-const COUNT = Number(process.env.VOLT_FUZZ_COUNT || 5000);
+const COUNT = Number(process.env.NUMAN_FUZZ_COUNT || 5000);
 let seed = 1337;
 const rand = (n) => {
   seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -17,7 +17,7 @@ function createFuzzEnv(wasmRef) {
   const encoder = new TextEncoder();
   const writeLenStr = (text) => {
     const bytes = encoder.encode(text);
-    const ptr = wasmRef.exports.__volt_alloc(4 + bytes.length);
+    const ptr = wasmRef.exports.__numan_alloc(4 + bytes.length);
     new DataView(wasmRef.memory.buffer).setInt32(ptr, bytes.length, true);
     new Uint8Array(wasmRef.memory.buffer, ptr + 4, bytes.length).set(bytes);
     return ptr;
@@ -148,9 +148,9 @@ view {
     const { instance } = await WebAssembly.instantiate(wasm, { env });
     wasmRef.exports = instance.exports;
     wasmRef.memory = instance.exports.memory;
-    instance.exports.__volt_init(0);
+    instance.exports.__numan_init(0);
     instance.exports.act(rand(20));
-    instance.exports.__volt_gc();
+    instance.exports.__numan_gc();
     runtimeVerified++;
   }
 }

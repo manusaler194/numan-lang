@@ -1,7 +1,7 @@
-import { compileVoltWithMeta } from './compiler.mjs';
+import { compileNumanWithMeta } from './compiler.mjs';
 
 /**
- * Deterministic PRNG (Mulberry32) so `volt break` results are reproducible.
+ * Deterministic PRNG (Mulberry32) so `numan break` results are reproducible.
  */
 function createRng(seed = 42) {
   let a = seed >>> 0;
@@ -28,7 +28,7 @@ function createHeadlessEnv(wasmRef, pendingFetches = []) {
 
   const writeLenStr = (text) => {
     const bytes = encoder.encode(text);
-    const ptr = wasmRef.exports.__volt_alloc(4 + bytes.length);
+    const ptr = wasmRef.exports.__numan_alloc(4 + bytes.length);
     const mem = wasmRef.memory;
     new DataView(mem.buffer).setInt32(ptr, bytes.length, true);
     new Uint8Array(mem.buffer, ptr + 4, bytes.length).set(bytes);
@@ -69,7 +69,7 @@ function createHeadlessEnv(wasmRef, pendingFetches = []) {
     set_prop_bool: () => {},
     on_change_arg: () => {},
     set_attr_str_ptr: () => {},
-    volt_panic: (code, line, a, b) => {
+    numan_panic: (code, line, a, b) => {
       let message = `Runtime panic (code ${code}) at line ${line}`;
       if (code === 1) message = `Index out of bounds at line ${line}: index ${a}, length ${b}`;
       else if (code === 2) message = `Division or modulo by zero at line ${line}`;
@@ -123,10 +123,10 @@ async function runSequence(wasmBytes, ir, steps, { failOnInvariantOnly = false, 
   const { instance } = await WebAssembly.instantiate(wasmBytes, { env: h.env });
   wasmRef.exports = instance.exports;
   wasmRef.memory = instance.exports.memory;
-  instance.exports.__volt_init(0);
+  instance.exports.__numan_init(0);
 
   const deliverFetch = (req, isOk, payload) => {
-    const resPtr = wasmRef.exports.__volt_alloc(16);
+    const resPtr = wasmRef.exports.__numan_alloc(16);
     const dv = new DataView(wasmRef.memory.buffer);
     dv.setInt32(resPtr, isOk ? 0 : 1, true);
     dv.setInt32(resPtr + 8, h.writeLenStr(payload), true);
@@ -167,19 +167,19 @@ async function runSequence(wasmBytes, ir, steps, { failOnInvariantOnly = false, 
 
 /**
  * Searches for the shortest sequence of event calls that violates an invariant
- * or triggers a runtime panic (`volt break`).
+ * or triggers a runtime panic (`numan break`).
  * 100% browser-compatible.
  * @param {string} source
  * @param {{ iterations?: number, maxSteps?: number, seed?: number, invariantOnly?: boolean }} [opts]
  */
-export async function breakVolt(source, opts = {}) {
+export async function breakNuman(source, opts = {}) {
   const iterations = opts.iterations ?? 400;
   const maxSteps = opts.maxSteps ?? 10;
   const seed = opts.seed ?? 42;
   const invariantOnly = opts.invariantOnly ?? true;
   const networkChaos = opts.networkChaos ?? false;
 
-  const { wasm, ir } = compileVoltWithMeta(source);
+  const { wasm, ir } = compileNumanWithMeta(source);
   const rng = createRng(seed);
 
   // Candidate event functions: void functions (public handlers/actions)
@@ -362,12 +362,12 @@ export async function breakVolt(source, opts = {}) {
 }
 
 /**
- * Deterministically replays a `.voltreplay` JSON object against compiled Volt source.
+ * Deterministically replays a `.numanreplay` JSON object against compiled Volt source.
  * @param {string} source
  * @param {{ steps: Array<{ fn: string, args: any[] }> }} replay
  */
-export async function replayVolt(source, replay) {
-  const { wasm, ir } = compileVoltWithMeta(source);
+export async function replayNuman(source, replay) {
+  const { wasm, ir } = compileNumanWithMeta(source);
   const res = await runSequence(wasm, ir, replay.steps, { failOnInvariantOnly: false });
   return {
     stepsRun: res.failed ? res.failStepIndex + 1 : replay.steps.length,
@@ -377,13 +377,13 @@ export async function replayVolt(source, replay) {
 }
 
 /**
- * Replays a `.voltreplay` session and traces every step that mutated `stateName` (I20: `volt why`).
+ * Replays a `.numanreplay` session and traces every step that mutated `stateName` (I20: `numan why`).
  * @param {string} source
  * @param {{ steps: Array<{ fn: string, args: any[] }> }} replay
  * @param {string} stateName
  */
 export async function whyReplay(source, replay, stateName) {
-  const { wasm, ir } = compileVoltWithMeta(source);
+  const { wasm, ir } = compileNumanWithMeta(source);
   const stateList = Array.from(ir.states.values());
   const stateIdx = stateList.findIndex((s) => s.name === stateName);
   if (stateIdx === -1) {
@@ -396,7 +396,7 @@ export async function whyReplay(source, replay, stateName) {
   const { instance } = await WebAssembly.instantiate(wasm, { env: h.env });
   wasmRef.exports = instance.exports;
   wasmRef.memory = instance.exports.memory;
-  instance.exports.__volt_init(0);
+  instance.exports.__numan_init(0);
 
   const decoder = new TextDecoder();
   const readLenStr = (ptr) => {
@@ -407,8 +407,8 @@ export async function whyReplay(source, replay, stateName) {
   };
 
   const readStateValue = () => {
-    instance.exports.__volt_save_globals();
-    const buf = instance.exports.__volt_get_globals_buf();
+    instance.exports.__numan_save_globals();
+    const buf = instance.exports.__numan_get_globals_buf();
     const dv = new DataView(wasmRef.memory.buffer);
     const off = buf + stateIdx * 8;
     if (st.varType === 'f64') return Number(dv.getFloat64(off, true).toFixed(6));
@@ -472,11 +472,11 @@ export async function whyReplay(source, replay, stateName) {
 }
 
 /**
- * Executes `__volt_init(0)` in Node against a lightweight DOM tree to produce
+ * Executes `__numan_init(0)` in Node against a lightweight DOM tree to produce
  * pre-rendered HTML for instant-paint `--target static-html` builds (I7).
  * @param {Uint8Array} wasmBytes
  */
-export async function prerenderVoltHtml(wasmBytes) {
+export async function prerenderNumanHtml(wasmBytes) {
   const wasmRef = { memory: null, exports: null };
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
@@ -494,7 +494,7 @@ export async function prerenderVoltHtml(wasmBytes) {
   };
   const writeLenStr = (text) => {
     const bytes = encoder.encode(text);
-    const ptr = wasmRef.exports.__volt_alloc(4 + bytes.length);
+    const ptr = wasmRef.exports.__numan_alloc(4 + bytes.length);
     new DataView(wasmRef.memory.buffer).setInt32(ptr, bytes.length, true);
     new Uint8Array(wasmRef.memory.buffer, ptr + 4, bytes.length).set(bytes);
     return ptr;
@@ -569,7 +569,7 @@ export async function prerenderVoltHtml(wasmBytes) {
   const { instance } = await WebAssembly.instantiate(wasmBytes, { env });
   wasmRef.exports = instance.exports;
   wasmRef.memory = instance.exports.memory;
-  instance.exports.__volt_init(0);
+  instance.exports.__numan_init(0);
 
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const VOID_TAGS = new Set(['input', 'img', 'br', 'hr', 'meta', 'link']);
@@ -584,10 +584,3 @@ export async function prerenderVoltHtml(wasmBytes) {
   const styleHtml = styles.length > 0 ? `<style>${styles.join('\n')}</style>` : '';
   return styleHtml + nodes[0].children.map(renderNode).join('');
 }
-
-// Canonical `numan` aliases alongside legacy `volt` names
-export {
-  breakVolt as breakNuman,
-  replayVolt as replayNuman,
-  prerenderVoltHtml as prerenderNumanHtml
-};

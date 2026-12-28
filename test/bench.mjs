@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { compileVolt } from '../src/compiler.mjs';
+import { compileNuman } from '../src/compiler.mjs';
 
 const listSrc = `
 struct Row { id: i32, label: i32 }
@@ -38,7 +38,7 @@ view {
 }
 `;
 
-const wasm = compileVolt(listSrc);
+const wasm = compileNuman(listSrc);
 let domOps = 0;
 let memory = null;
 const rowsMap = new Map();
@@ -60,7 +60,7 @@ const env = {
   create_text_i32: () => { domOps++; return nextNode++; },
   create_text_f64: () => { domOps++; return nextNode++; },
   set_prop_bool: () => {}, on_change_arg: () => {}, set_attr_str_ptr: () => {},
-  volt_panic: () => {}, can_undo: () => 0, can_redo: () => 0, on_history_click: () => {},
+  numan_panic: () => {}, can_undo: () => 0, can_redo: () => 0, on_history_click: () => {},
   inject_style: () => {}, i32_to_str: () => 0, f64_to_str: () => 0, bool_to_str: () => 0,
   spawn_worker_0: () => {}, spawn_worker_1: () => {},
   begin_keyed_for: () => { seen = new Set(); },
@@ -80,12 +80,13 @@ const env = {
   load_persist_i32: (_kp, _kl, d) => d, save_persist_i32: () => {},
   load_persist_str: (_kp, _kl, d) => d, save_persist_str: () => {},
   set_timeout: () => {}, set_interval: () => {}, fetch_text_cb: () => {},
-  get_route: () => 0, set_route: () => {}
+  get_route: () => 0, set_route: () => {},
+  get_persist_version: (_kp, _kl, v) => v
 };
 
 const { instance } = await WebAssembly.instantiate(wasm, { env });
 memory = instance.exports.memory;
-instance.exports.__volt_init(0);
+instance.exports.__numan_init(0);
 
 const measure = (name, fn) => {
   domOps = 0;
@@ -95,7 +96,7 @@ const measure = (name, fn) => {
   console.log(`  ${name.padEnd(24)} ${ms.toFixed(2)} ms | ${domOps} DOM ops`);
 };
 
-console.log(`Volt List Benchmark (binary=${wasm.length} bytes):`);
+console.log(`NUMAN List Benchmark (binary=${wasm.length} bytes):`);
 measure('create 1,000 rows', () => instance.exports.create_1000());
 measure('append 100 rows (keyed)', () => instance.exports.append_100());
 measure('clear 1,100 rows', () => instance.exports.clear_rows());

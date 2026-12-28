@@ -1,6 +1,6 @@
 {
   "name": "NUMAN",
-  "scopeName": "source.volt",
+  "scopeName": "source.numan",
   "patterns": [
     { "include": "#comments" },
     { "include": "#strings" },

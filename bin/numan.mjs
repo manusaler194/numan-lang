@@ -2,8 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { compileVoltProject, analyzeVolt, getWebMcpTools, generateTypeDeclarations } from '../src/compiler.mjs';
-import { breakVolt, replayVolt, whyReplay, prerenderVoltHtml } from '../src/breaker.mjs';
+import { compileNumanProject, analyzeNuman, getWebMcpTools, generateTypeDeclarations } from '../src/compiler.mjs';
+import { breakNuman, replayNuman, whyReplay, prerenderNumanHtml } from '../src/breaker.mjs';
 import { formatNuman, fixNuman } from '../src/format.mjs';
 
 const args = process.argv.slice(2);
@@ -13,17 +13,17 @@ function printHelp() {
   console.log(`NUMAN Compiler v0.4.0
 
 Usage:
-  numan build <input.volt|numan> [--target wasm|web-component|static-html] [-o <out>]
-  numan dev <input.volt|numan> [--port <port>]
-  numan check [--json] <input.volt|numan>
-  numan test <input.volt|numan>
-  numan break <input.volt|numan> [--out <file.voltreplay>]
-  numan replay [--compare] <input.volt|numan> <session.voltreplay>
-  numan explain <input.volt|numan>
-  numan why <input.volt|numan> [<session.voltreplay>] <state_name>
+  numan build <input.numan> [--target wasm|web-component|static-html] [-o <out>]
+  numan dev <input.numan> [--port <port>]
+  numan check [--json] <input.numan>
+  numan test <input.numan>
+  numan break <input.numan> [--out <file.numanreplay>]
+  numan replay [--compare] <input.numan> <session.numanreplay>
+  numan explain <input.numan>
+  numan why <input.numan> [<session.numanreplay>] <state_name>
   numan audit [--json] <file.wasm>
-  numan fmt <input.volt|numan>
-  numan fix <input.volt|numan>
+  numan fmt <input.numan>
+  numan fix <input.numan>
   numan new <dir>
   numan help
 `);
@@ -65,9 +65,9 @@ if (cmd === 'new') {
     name: path.basename(dir),
     version: '0.1.0',
     type: 'module',
-    scripts: { test: 'volt test src/main.volt', build: 'volt build src/main.volt -o dist/app.wasm' }
+    scripts: { test: 'numan test src/main.numan', build: 'numan build src/main.numan -o dist/app.wasm' }
   }, null, 2));
-  fs.writeFileSync(path.join(dir, 'src/main.volt'), `state count: i32 = 0\ninvariant "non-negative" count >= 0\n\nfn inc() {\n  count = count + 1\n}\n\ntest "inc increments count" {\n  inc()\n  assert count == 1\n}\n\nview {\n  div {\n    h1 { "Hello {count}" }\n    button(on_click=inc) { "+" }\n  }\n}\n`);
+  fs.writeFileSync(path.join(dir, 'src/main.numan'), `state count: i32 = 0\ninvariant "non-negative" count >= 0\n\nfn inc() {\n  count = count + 1\n}\n\ntest "inc increments count" {\n  inc()\n  assert count == 1\n}\n\nview {\n  div {\n    h1 { "Hello {count}" }\n    button(on_click=inc) { "+" }\n  }\n}\n`);
   console.log(`Created NUMAN project in ${path.relative(process.cwd(), dir)}`);
   process.exit(0);
 }
@@ -120,7 +120,7 @@ if (cmd === 'fmt' || cmd === 'fix') {
 
 if (cmd === 'dev') {
   const port = parseInt(getFlag('--port') || '4322', 10);
-  const bridgePath = path.resolve(import.meta.dirname, '../runtime/volt-bridge.mjs');
+  const bridgePath = path.resolve(import.meta.dirname, '../runtime/numan-bridge.mjs');
   const clients = new Set();
   const broadcastReload = () => {
     for (const res of clients) {
@@ -131,7 +131,7 @@ if (cmd === 'dev') {
   let currentWasm = new Uint8Array(0);
   const recompile = () => {
     try {
-      const { wasm } = compileVoltProject(absInput, readFile, resolvePath);
+      const { wasm } = compileNumanProject(absInput, readFile, resolvePath);
       currentWasm = wasm;
       lastBuildError = null;
       console.log(`[numan dev] Compiled ${path.basename(absInput)} (${wasm.length} bytes)`);
@@ -146,7 +146,7 @@ if (cmd === 'dev') {
     broadcastReload();
   });
   const server = http.createServer((req, res) => {
-    if (req.url === '/__volt_reload') {
+    if (req.url === '/__numan_reload') {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
@@ -157,7 +157,7 @@ if (cmd === 'dev') {
       req.on('close', () => clients.delete(res));
       return;
     }
-    if (req.url === '/volt-bridge.mjs') {
+    if (req.url === '/numan-bridge.mjs' || req.url === '/numan-bridge.mjs') {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
       res.end(fs.readFileSync(bridgePath, 'utf8'));
       return;
@@ -180,11 +180,11 @@ if (cmd === 'dev') {
 <html><head><meta charset="utf-8"><title>${escHtml(path.basename(absInput))} — numan dev</title></head>
 <body>
   ${errBanner}
-  <div id="volt-root"></div>
+  <div id="numan-root"></div>
   <script type="module">
-    import { mountVolt } from '/volt-bridge.mjs';
-    mountVolt('/app.wasm', document.getElementById('volt-root'));
-    new EventSource('/__volt_reload').onmessage = () => location.reload();
+    import { mountNuman } from '/numan-bridge.mjs';
+    mountNuman('/app.wasm', document.getElementById('numan-root'));
+    new EventSource('/__numan_reload').onmessage = () => location.reload();
   </script>
 </body></html>`);
   });
@@ -196,7 +196,7 @@ const source = readFile(absInput);
 
 try {
   if (cmd === 'test') {
-    const { wasm, ir } = compileVoltProject(absInput, readFile, resolvePath);
+    const { wasm, ir } = compileNumanProject(absInput, readFile, resolvePath);
     if (ir.tests.length === 0) {
       console.log(`No inline tests found in ${inputPath}`);
       process.exit(0);
@@ -208,7 +208,7 @@ try {
       const noop = () => 0;
       const writeEmptyStr = () => {
         if (!instRef) return 0;
-        const p = instRef.exports.__volt_alloc(4);
+        const p = instRef.exports.__numan_alloc(4);
         new DataView(instRef.exports.memory.buffer).setInt32(p, 0, true);
         return p;
       };
@@ -229,13 +229,13 @@ try {
         load_persist_str: (_kp, _kl, defPtr) => defPtr, save_persist_str: noop,
         set_timeout: noop, set_interval: noop, fetch_text_cb: noop,
         get_route: writeEmptyStr, set_route: noop,
-        volt_panic: (code, line, a, b) => { lastPanic = { code, line, a, b }; }
+        numan_panic: (code, line, a, b) => { lastPanic = { code, line, a, b }; }
       };
       const { instance } = await WebAssembly.instantiate(wasm, { env });
       instRef = instance;
-      instance.exports.__volt_init(0);
+      instance.exports.__numan_init(0);
       try {
-        instance.exports[`__volt_test_${t.id}`]();
+        instance.exports[`__numan_test_${t.id}`]();
         console.log(`  ✓ ${t.name}`);
       } catch {
         failed++;
@@ -247,14 +247,16 @@ try {
   }
 
   if (cmd === 'check') {
-    const { wasm, ir } = compileVoltProject(absInput, readFile, resolvePath);
+    const { wasm, ir } = compileNumanProject(absInput, readFile, resolvePath);
     if (ir.persists.length > 0) {
-      const lockPath = path.join(path.dirname(absInput), 'volt.schema.lock');
+      const numanLock = path.join(path.dirname(absInput), 'numan.schema.lock');
+      const legacyLock = path.join(path.dirname(absInput), 'numan.schema.lock');
+      const lockPath = fs.existsSync(legacyLock) && !fs.existsSync(numanLock) ? legacyLock : numanLock;
       const prev = fs.existsSync(lockPath) ? JSON.parse(fs.readFileSync(lockPath, 'utf8')) : {};
       for (const p of ir.persists) {
         const entry = prev[p.key];
         if (entry && entry.schemaSig !== p.schemaSig && entry.version === p.version) {
-          throw new Error(`[V0401] Schema changed for persisted state '${p.stateName}' ('${p.key}') without bumping version ${p.version}`);
+          throw new Error(`[N0401] Schema changed for persisted state '${p.stateName}' ('${p.key}') without bumping version ${p.version}`);
         }
         prev[p.key] = { version: p.version, schemaSig: p.schemaSig };
       }
@@ -283,28 +285,28 @@ try {
 
   if (cmd === 'build') {
     const target = getFlag('--target') || 'wasm';
-    const { wasm, ir } = compileVoltProject(absInput, readFile, resolvePath);
+    const { wasm, ir } = compileNumanProject(absInput, readFile, resolvePath);
     if (target === 'static-html') {
       const outFlag = getFlag('-o');
-      const outPath = outFlag ? path.resolve(outFlag) : absInput.replace(/\.volt$/, '.html');
-      const bridgePath = path.resolve(import.meta.dirname, '../runtime/volt-bridge.mjs');
+      const outPath = outFlag ? path.resolve(outFlag) : absInput.replace(/\.(?:numan|volt)$/, '.html');
+      const bridgePath = path.resolve(import.meta.dirname, '../runtime/numan-bridge.mjs');
       const bridgeSrc = fs.readFileSync(bridgePath, 'utf8');
       const b64 = Buffer.from(wasm).toString('base64');
-      const prerendered = await prerenderVoltHtml(wasm);
+      const prerendered = await prerenderNumanHtml(wasm);
       const html = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${path.basename(absInput, '.volt')} — Volt App</title></head>
+<head><meta charset="utf-8"><title>${path.basename(absInput).replace(/\.(?:numan|volt)$/, '')} — NUMAN App</title></head>
 <body>
-  <div id="volt-root">${prerendered}</div>
+  <div id="numan-root">${prerendered}</div>
   <script type="module">
 ${bridgeSrc}
 const b64 = "${b64}";
 const bin = atob(b64);
 const bytes = new Uint8Array(bin.length);
 for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-const root = document.getElementById('volt-root');
+const root = document.getElementById('numan-root');
 root.textContent = '';
-mountVoltBytes(bytes, root);
+mountNumanBytes(bytes, root);
   </script>
 </body>
 </html>`;
@@ -315,14 +317,14 @@ mountVoltBytes(bytes, root);
     }
 
     if (target === 'web-component') {
-      const baseName = path.basename(absInput, '.volt').toLowerCase().replace(/[^a-z0-9-]/g, '-');
-      const tagName = `volt-${baseName}`;
+      const baseName = path.basename(absInput).replace(/\.(?:numan|volt)$/, '').toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const tagName = `numan-${baseName}`;
       const outFlag = getFlag('-o');
-      const outPath = outFlag ? path.resolve(outFlag) : absInput.replace(/\.volt$/, '-widget.js');
-      const bridgePath = path.resolve(import.meta.dirname, '../runtime/volt-bridge.mjs');
+      const outPath = outFlag ? path.resolve(outFlag) : absInput.replace(/\.(?:numan|volt)$/, '-widget.js');
+      const bridgePath = path.resolve(import.meta.dirname, '../runtime/numan-bridge.mjs');
       const bridgeSrc = fs.readFileSync(bridgePath, 'utf8');
       const b64 = Buffer.from(wasm).toString('base64');
-      const bundle = `// Generated by Volt Compiler (--target web-component)\n${bridgeSrc}\n
+      const bundle = `// Generated by NUMAN Compiler (--target web-component)\n${bridgeSrc}\n
 const WASM_B64 = "${b64}";
 const AGENT_TOOLS = ${JSON.stringify(getWebMcpTools(ir))};
 function decodeB64(str) {
@@ -331,7 +333,7 @@ function decodeB64(str) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
-class VoltWidget extends HTMLElement {
+class NumanWidget extends HTMLElement {
   getAgentTools() {
     return AGENT_TOOLS;
   }
@@ -342,7 +344,7 @@ class VoltWidget extends HTMLElement {
     const allowAttr = this.getAttribute('allow');
     const mountOpts = { storagePrefix: '${tagName}:' };
     if (allowAttr !== null) mountOpts.allow = allowAttr;
-    this._volt = await mountVoltBytes(decodeB64(WASM_B64), shadow, mountOpts);
+    this._numan = await mountNumanBytes(decodeB64(WASM_B64), shadow, mountOpts);
     if (typeof navigator !== 'undefined' && navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
       for (const tool of AGENT_TOOLS) {
         navigator.modelContext.registerTool({
@@ -352,13 +354,13 @@ class VoltWidget extends HTMLElement {
           execute: async (input = {}) => {
             const args = tool.inputSchema.required.map((k) => input[k]);
             if (tool.requiresConfirmation) {
-              const prev = this._volt.preview(tool.name, ...args);
+              const prev = this._numan.preview(tool.name, ...args);
               if (!prev.ok) return { ok: false, error: prev.error };
               if (typeof confirm === 'function' && !confirm(\`Allow agent action "\${tool.name}"?\`)) {
                 return { ok: false, cancelled: true };
               }
             }
-            return this._volt.runTransaction(tool.name, () => this._volt.exports[tool.name](...args), args);
+            return this._numan.runTransaction(tool.name, () => this._numan.exports[tool.name](...args), args);
           }
         });
       }
@@ -366,9 +368,9 @@ class VoltWidget extends HTMLElement {
   }
 }
 if (!customElements.get('${tagName}')) {
-  customElements.define('${tagName}', VoltWidget);
+  customElements.define('${tagName}', NumanWidget);
 }
-export { VoltWidget, AGENT_TOOLS };
+export { NumanWidget, AGENT_TOOLS };
 `;
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, bundle);
@@ -379,7 +381,7 @@ export { VoltWidget, AGENT_TOOLS };
     }
 
     const outFlag = getFlag('-o');
-    const outPath = outFlag ? path.resolve(outFlag) : absInput.replace(/\.volt$/, '.wasm');
+    const outPath = outFlag ? path.resolve(outFlag) : absInput.replace(/\.(?:numan|volt)$/, '.wasm');
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, wasm);
     const fnMap = {};
@@ -399,7 +401,7 @@ export { VoltWidget, AGENT_TOOLS };
   }
 
   if (cmd === 'why') {
-    if (positional[2] || (positional[1] && positional[1].endsWith('.voltreplay'))) {
+    if (positional[2] || (positional[1] && (positional[1].endsWith('.numanreplay') || positional[1].endsWith('.numanreplay')))) {
       const replayPath = positional[1];
       const stateName = positional[2];
       if (!stateName) {
@@ -430,7 +432,7 @@ export { VoltWidget, AGENT_TOOLS };
       console.error('Error: missing state name');
       process.exit(1);
     }
-    const ir = analyzeVolt(source);
+    const ir = analyzeNuman(source);
     if (!ir.states.has(stateName)) {
       console.error(`Error: unknown state '${stateName}'`);
       process.exit(1);
@@ -456,15 +458,15 @@ export { VoltWidget, AGENT_TOOLS };
   }
 
   if (cmd === 'explain') {
-    const ir = analyzeVolt(source);
+    const ir = analyzeNuman(source);
     if (isHtml) {
       const rows = Array.from(ir.states.entries()).map(([name, st]) => {
         const muts = Array.from(ir.fnMutatedStates.entries()).filter(([, w]) => w.has(name)).map(([f]) => f);
         const slots = (ir.stateToSlots.get(name) || []).map((id) => `${ir.slots[id].kind}#${id}@L${ir.slots[id].line}`);
         return `<tr><td><b>${name}</b></td><td><code>${st.varType}</code></td><td>${muts.join(', ') || '—'}</td><td>${slots.join(', ') || '—'}</td></tr>`;
       }).join('\n');
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Volt Explain: ${inputPath}</title><style>body{font-family:system-ui;background:#0f172a;color:#e2e8f0;padding:2rem}table{border-collapse:collapse;width:100%}th,td{border:1px solid #334155;padding:0.6rem;text-align:left}th{background:#1e293b;color:#38bdf8}</style></head><body><h1>Reactivity Graph: ${inputPath}</h1><table><tr><th>State</th><th>Type</th><th>Mutated By</th><th>Updates UI Slots</th></tr>${rows}</table></body></html>`;
-      const outPath = getFlag('-o') ? path.resolve(getFlag('-o')) : absInput.replace(/\.volt$/, '-explain.html');
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>NUMAN Explain: ${inputPath}</title><style>body{font-family:system-ui;background:#0f172a;color:#e2e8f0;padding:2rem}table{border-collapse:collapse;width:100%}th,td{border:1px solid #334155;padding:0.6rem;text-align:left}th{background:#1e293b;color:#38bdf8}</style></head><body><h1>Reactivity Graph: ${inputPath}</h1><table><tr><th>State</th><th>Type</th><th>Mutated By</th><th>Updates UI Slots</th></tr>${rows}</table></body></html>`;
+      const outPath = getFlag('-o') ? path.resolve(getFlag('-o')) : absInput.replace(/\.(?:numan|volt)$/, '-explain.html');
       fs.writeFileSync(outPath, html);
       console.log(`Wrote HTML reactivity report to ${path.relative(process.cwd(), outPath)}`);
       process.exit(0);
@@ -493,7 +495,7 @@ export { VoltWidget, AGENT_TOOLS };
 
   if (cmd === 'break') {
     const networkChaos = getFlag('--network') === 'chaos';
-    const res = await breakVolt(source, { networkChaos });
+    const res = await breakNuman(source, { networkChaos });
     if (res.broken) {
       console.log(`✗ ${res.error.message}`);
       console.log(`  Minimal failing sequence (${res.steps.length} steps, found in ${res.tested} runs):`);
@@ -516,11 +518,11 @@ export { VoltWidget, AGENT_TOOLS };
   if (cmd === 'replay') {
     const replayPath = positional[1];
     if (!replayPath) {
-      console.error('Error: missing .voltreplay file');
+      console.error('Error: missing .numanreplay file');
       process.exit(1);
     }
     const replay = JSON.parse(readFile(path.resolve(replayPath)));
-    const res = await replayVolt(source, replay);
+    const res = await replayNuman(source, replay);
     if (isCompare) {
       const expectedFail = Boolean(replay.error);
       const sameOutcome = res.failed === expectedFail && (!expectedFail || res.error?.code === replay.error?.code);
@@ -549,7 +551,7 @@ export { VoltWidget, AGENT_TOOLS };
     console.log(JSON.stringify({
       ok: false,
       errors: [{
-        code: err.code || 'V0001',
+        code: err.code || 'N0001',
         message: err.rawMessage || err.message,
         line: err.line || 0,
         col: err.col || 1

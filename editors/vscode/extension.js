@@ -5,15 +5,15 @@ const fs = require('fs');
 
 function activate(context) {
   const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '';
-  const localLsp = path.join(workspaceRoot, 'bin', 'volt-lsp.mjs');
-  const bundledLsp = path.resolve(__dirname, '../../bin/volt-lsp.mjs');
+  const localLsp = path.join(workspaceRoot, 'bin', 'numan-lsp.mjs');
+  const bundledLsp = path.resolve(__dirname, '../../bin/numan-lsp.mjs');
   const lspScript = fs.existsSync(localLsp) ? localLsp : bundledLsp;
 
   const proc = fs.existsSync(lspScript)
     ? spawn('node', [lspScript], { stdio: ['pipe', 'pipe', 'pipe'] })
-    : spawn('volt-lsp', [], { stdio: ['pipe', 'pipe', 'pipe'], shell: true });
+    : spawn('numan-lsp', [], { stdio: ['pipe', 'pipe', 'pipe'], shell: true });
 
-  const diagnostics = vscode.languages.createDiagnosticCollection('volt');
+  const diagnostics = vscode.languages.createDiagnosticCollection('numan');
   context.subscriptions.push(diagnostics);
 
   let nextId = 1;
@@ -64,7 +64,7 @@ function activate(context) {
           const sev = d.severity === 2 ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error;
           const diag = new vscode.Diagnostic(range, d.message, sev);
           diag.code = d.code;
-          diag.source = 'volt';
+          diag.source = 'numan';
           return diag;
         });
         diagnostics.set(uri, list);
@@ -75,9 +75,9 @@ function activate(context) {
   request('initialize', { processId: process.pid, rootUri: workspaceRoot ? vscode.Uri.file(workspaceRoot).toString() : null });
 
   const syncDoc = (doc, method) => {
-    if (doc.languageId !== 'volt') return;
+    if (doc.languageId !== 'numan') return;
     if (method === 'didOpen') {
-      send({ jsonrpc: '2.0', method: 'textDocument/didOpen', params: { textDocument: { uri: doc.uri.toString(), languageId: 'volt', version: doc.version, text: doc.getText() } } });
+      send({ jsonrpc: '2.0', method: 'textDocument/didOpen', params: { textDocument: { uri: doc.uri.toString(), languageId: 'numan', version: doc.version, text: doc.getText() } } });
     } else {
       send({ jsonrpc: '2.0', method: 'textDocument/didChange', params: { textDocument: { uri: doc.uri.toString(), version: doc.version }, contentChanges: [{ text: doc.getText() }] } });
     }
@@ -87,7 +87,7 @@ function activate(context) {
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((d) => syncDoc(d, 'didOpen')),
     vscode.workspace.onDidChangeTextDocument((e) => syncDoc(e.document, 'didChange')),
-    vscode.languages.registerCompletionItemProvider('volt', {
+    vscode.languages.registerCompletionItemProvider('numan', {
       async provideCompletionItems(doc, pos) {
         const res = await request('textDocument/completion', {
           textDocument: { uri: doc.uri.toString() },
@@ -100,7 +100,7 @@ function activate(context) {
         });
       }
     }, '.', ':'),
-    vscode.languages.registerDefinitionProvider('volt', {
+    vscode.languages.registerDefinitionProvider('numan', {
       async provideDefinition(doc, pos) {
         const res = await request('textDocument/definition', {
           textDocument: { uri: doc.uri.toString() },
@@ -113,7 +113,7 @@ function activate(context) {
         );
       }
     }),
-    vscode.languages.registerHoverProvider('volt', {
+    vscode.languages.registerHoverProvider('numan', {
       async provideHover(doc, pos) {
         const res = await request('textDocument/hover', {
           textDocument: { uri: doc.uri.toString() },
@@ -123,7 +123,7 @@ function activate(context) {
         return new vscode.Hover(new vscode.MarkdownString(res.contents.value));
       }
     }),
-    vscode.languages.registerRenameProvider('volt', {
+    vscode.languages.registerRenameProvider('numan', {
       async provideRenameEdits(doc, pos, newName) {
         const res = await request('textDocument/rename', {
           textDocument: { uri: doc.uri.toString() },

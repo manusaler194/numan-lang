@@ -1,4 +1,4 @@
-import { VoltError } from './lexer.mjs';
+import { NumanError } from './lexer.mjs';
 import { isListType, listElemType, isMapType, mapTypes, isOptionType, optionInnerType, isResultType, resultTypes, isFnType, parseFnType } from './types.mjs';
 import {
   emitAllocBody, emitStrConcatBody, emitStrEqBody,
@@ -22,7 +22,7 @@ import { createDomEmitter } from './codegen/dom.mjs';
 /**
  * Emits a valid WebAssembly binary (.wasm) from an analyzed Volt program.
  * Includes:
- *   - Bounds checking & div-by-zero checks with line info (volt_panic)
+ *   - Bounds checking & div-by-zero checks with line info (numan_panic)
  *   - Compile-time invariants checked at end of every event
  *   - Two-semispace precise copying GC between events
  *   - Transactional state snapshot/restore helpers
@@ -419,11 +419,11 @@ export function emitWasm(ir) {
   codeBodies.push(emitBoundsCheckBody());
   codeBodies.push(emitGcCopyStrBody({ heapBase, FN_ALLOC }));
 
-  const gcCopyFnForType = (voltType) => {
-    if (voltType === 'str') return FN_GC_COPY_STR;
-    if (ir.structs.has(voltType)) return gcCopyStructFnIndex.get(voltType) ?? null;
-    if (isListType(voltType)) return gcListFnIndex.get(voltType) ?? null;
-    if (isMapType(voltType)) return gcMapFnIndex.get(voltType) ?? null;
+  const gcCopyFnForType = (numanType) => {
+    if (numanType === 'str') return FN_GC_COPY_STR;
+    if (ir.structs.has(numanType)) return gcCopyStructFnIndex.get(numanType) ?? null;
+    if (isListType(numanType)) return gcListFnIndex.get(numanType) ?? null;
+    if (isMapType(numanType)) return gcMapFnIndex.get(numanType) ?? null;
     return null;
   };
 
@@ -476,7 +476,7 @@ export function emitWasm(ir) {
           code.push(OP.I32_CONST, ...encodeSLEB128(inv.line));
           code.push(OP.I32_CONST, ...encodeSLEB128(inv.id));
           code.push(OP.I32_CONST, ...encodeSLEB128(inv.msgRef.offset));
-          code.push(OP.CALL, 27); // volt_panic
+          code.push(OP.CALL, 27); // numan_panic
           code.push(OP.UNREACHABLE);
         code.push(OP.END);
       code.push(OP.END);
@@ -662,7 +662,7 @@ export function emitWasm(ir) {
     codeBodies.push(makeBody(extraLocalTypes, code));
   }
 
-  // C. Emit __volt_init(rootEl: i32)
+  // C. Emit __numan_init(rootEl: i32)
   let maxDepth = 1;
   const measureDepth = (node, d) => {
     if (d > maxDepth) maxDepth = d;
@@ -815,33 +815,33 @@ export function emitWasm(ir) {
 
   const exports = [
     { name: 'memory', kind: 0x02, idx: 0 },
-    { name: '__volt_init', kind: 0x00, idx: initFnIndex },
-    { name: '__volt_alloc', kind: 0x00, idx: FN_ALLOC },
-    { name: '__volt_gc', kind: 0x00, idx: FN_GC_RUN },
-    { name: '__volt_check_invariants', kind: 0x00, idx: FN_CHECK_INVARIANTS },
-    { name: '__volt_save_globals', kind: 0x00, idx: FN_SAVE_GLOBALS },
-    { name: '__volt_restore_globals', kind: 0x00, idx: FN_RESTORE_GLOBALS },
-    { name: '__volt_sync_all', kind: 0x00, idx: FN_SYNC_ALL },
-    { name: '__volt_get_heap_ptr', kind: 0x00, idx: FN_GET_HEAP_PTR },
-    { name: '__volt_set_heap_ptr', kind: 0x00, idx: FN_SET_HEAP_PTR },
-    { name: '__volt_get_heap_base', kind: 0x00, idx: FN_GET_HEAP_BASE },
-    { name: '__volt_get_from_base', kind: 0x00, idx: FN_GET_FROM_BASE },
-    { name: '__volt_set_from_base', kind: 0x00, idx: FN_SET_FROM_BASE },
-    { name: '__volt_get_globals_buf', kind: 0x00, idx: FN_GET_GLOBALS_BUF },
-    { name: '__volt_get_globals_size', kind: 0x00, idx: FN_GET_GLOBALS_SIZE },
-    { name: '__volt_get_history_limit', kind: 0x00, idx: FN_GET_HISTORY_LIMIT },
-    { name: '__volt_get_cmd_buf', kind: 0x00, idx: FN_GET_CMD_BUF },
-    { name: '__volt_get_cmd_len', kind: 0x00, idx: FN_GET_CMD_LEN },
-    { name: '__volt_reset_cmd_buf', kind: 0x00, idx: FN_RESET_CMD_BUF },
-    { name: '__volt_set_cmd_mode', kind: 0x00, idx: FN_SET_CMD_MODE },
-    { name: '__volt_get_semi_size', kind: 0x00, idx: FN_GET_SEMI_SIZE }
+    { name: '__numan_init', kind: 0x00, idx: initFnIndex },
+    { name: '__numan_alloc', kind: 0x00, idx: FN_ALLOC },
+    { name: '__numan_gc', kind: 0x00, idx: FN_GC_RUN },
+    { name: '__numan_check_invariants', kind: 0x00, idx: FN_CHECK_INVARIANTS },
+    { name: '__numan_save_globals', kind: 0x00, idx: FN_SAVE_GLOBALS },
+    { name: '__numan_restore_globals', kind: 0x00, idx: FN_RESTORE_GLOBALS },
+    { name: '__numan_sync_all', kind: 0x00, idx: FN_SYNC_ALL },
+    { name: '__numan_get_heap_ptr', kind: 0x00, idx: FN_GET_HEAP_PTR },
+    { name: '__numan_set_heap_ptr', kind: 0x00, idx: FN_SET_HEAP_PTR },
+    { name: '__numan_get_heap_base', kind: 0x00, idx: FN_GET_HEAP_BASE },
+    { name: '__numan_get_from_base', kind: 0x00, idx: FN_GET_FROM_BASE },
+    { name: '__numan_set_from_base', kind: 0x00, idx: FN_SET_FROM_BASE },
+    { name: '__numan_get_globals_buf', kind: 0x00, idx: FN_GET_GLOBALS_BUF },
+    { name: '__numan_get_globals_size', kind: 0x00, idx: FN_GET_GLOBALS_SIZE },
+    { name: '__numan_get_history_limit', kind: 0x00, idx: FN_GET_HISTORY_LIMIT },
+    { name: '__numan_get_cmd_buf', kind: 0x00, idx: FN_GET_CMD_BUF },
+    { name: '__numan_get_cmd_len', kind: 0x00, idx: FN_GET_CMD_LEN },
+    { name: '__numan_reset_cmd_buf', kind: 0x00, idx: FN_RESET_CMD_BUF },
+    { name: '__numan_set_cmd_mode', kind: 0x00, idx: FN_SET_CMD_MODE },
+    { name: '__numan_get_semi_size', kind: 0x00, idx: FN_GET_SEMI_SIZE }
   ];
   for (const name of userFnNames) {
     exports.push({ name, kind: 0x00, idx: userFnIndex.get(name) });
     exports.push({ name: `__fn_${userFnIndex.get(name)}`, kind: 0x00, idx: userFnIndex.get(name) });
   }
   for (let i = 0; i < (ir.tests || []).length; i++) {
-    exports.push({ name: `__volt_test_${i}`, kind: 0x00, idx: testBaseIdx + i });
+    exports.push({ name: `__numan_test_${i}`, kind: 0x00, idx: testBaseIdx + i });
   }
 
   const exportPayload = [
@@ -899,9 +899,9 @@ export function emitWasm(ir) {
 
   const wasmBytes = new Uint8Array(sections);
   if (ir.budget?.wasm_size && wasmBytes.length > ir.budget.wasm_size) {
-    throw new VoltError(
+    throw new NumanError(
       `Wasm size budget exceeded: ${wasmBytes.length} bytes > ${ir.budget.wasm_size} bytes`,
-      0, 1, '', 'V0501'
+      0, 1, '', 'N0501'
     );
   }
   return wasmBytes;

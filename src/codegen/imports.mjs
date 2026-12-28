@@ -33,7 +33,7 @@ export function buildWasmImports(ir) {
     { name: 'set_prop_bool', params: [TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], results: [] },      // 24
     { name: 'on_change_arg', params: [TYPE.I32, TYPE.I32, TYPE.I32], results: [] },                // 25
     { name: 'set_attr_str_ptr', params: [TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], results: [] },   // 26
-    { name: 'volt_panic', params: [TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], results: [] },         // 27
+    { name: 'numan_panic', params: [TYPE.I32, TYPE.I32, TYPE.I32, TYPE.I32], results: [] },         // 27
     { module: 'env', name: 'can_undo', params: [], results: [TYPE.I32] },                          // 28
     { module: 'env', name: 'can_redo', params: [], results: [TYPE.I32] },                          // 29
     { module: 'env', name: 'on_history_click', params: [TYPE.I32, TYPE.I32], results: [] },        // 30

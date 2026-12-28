@@ -32,18 +32,18 @@ export function createTypeChecker({
         return 'str';
       case 'MapLit':
         if (!expectedType || !isMapType(expectedType)) {
-          throw err(`Cannot infer Map<K, V> type for '{}'`, expr, 'V0305');
+          throw err(`Cannot infer Map<K, V> type for '{}'`, expr, 'N0305');
         }
         expr.inferredType = expectedType;
         return expectedType;
       case 'ListLit': {
         if (!expectedType || !isListType(expectedType)) {
-          throw err(`Cannot infer List<T> type for [...]`, expr, 'V0305');
+          throw err(`Cannot infer List<T> type for [...]`, expr, 'N0305');
         }
         const elemT = listElemType(expectedType);
         for (const it of expr.items) {
           const itT = checkExpr(it, locals, deps, calledFns, elemT);
-          if (itT !== elemT) throw err(`List item expects ${elemT}, got ${itT}`, it, 'V0305');
+          if (itT !== elemT) throw err(`List item expects ${elemT}, got ${itT}`, it, 'N0305');
         }
         expr.elemType = elemT;
         expr.inferredType = expectedType;
@@ -52,7 +52,7 @@ export function createTypeChecker({
       case 'InterpExpr': {
         const innerT = checkExpr(expr.expr, locals, deps, calledFns);
         if (!['str', 'i32', 'f64', 'bool'].includes(innerT)) {
-          throw err(`Cannot interpolate ${innerT} into string`, expr, 'V0317');
+          throw err(`Cannot interpolate ${innerT} into string`, expr, 'N0317');
         }
         expr.innerType = innerT;
         expr.inferredType = 'str';
@@ -68,7 +68,7 @@ export function createTypeChecker({
       }
       case 'OptionNone': {
         if (!expectedType || !isOptionType(expectedType)) {
-          throw err(`Cannot infer type of 'None'; add an Option<T> type annotation`, expr, 'V0316');
+          throw err(`Cannot infer type of 'None'; add an Option<T> type annotation`, expr, 'N0316');
         }
         expr.innerType = optionInnerType(expectedType);
         expr.inferredType = expectedType;
@@ -76,11 +76,11 @@ export function createTypeChecker({
       }
       case 'ResultOk': {
         if (!expectedType || !isResultType(expectedType)) {
-          throw err(`Cannot infer error type of 'Ok(...)'; add a Result<T, E> type annotation`, expr, 'V0316');
+          throw err(`Cannot infer error type of 'Ok(...)'; add a Result<T, E> type annotation`, expr, 'N0316');
         }
         const [okT, errT] = resultTypes(expectedType);
         const valT = checkExpr(expr.expr, locals, deps, calledFns, okT);
-        if (valT !== okT) throw err(`Ok(...) expects ${okT}, got ${valT}`, expr, 'V0316');
+        if (valT !== okT) throw err(`Ok(...) expects ${okT}, got ${valT}`, expr, 'N0316');
         expr.okType = okT;
         expr.errType = errT;
         expr.inferredType = expectedType;
@@ -88,11 +88,11 @@ export function createTypeChecker({
       }
       case 'ResultErr': {
         if (!expectedType || !isResultType(expectedType)) {
-          throw err(`Cannot infer ok type of 'Err(...)'; add a Result<T, E> type annotation`, expr, 'V0316');
+          throw err(`Cannot infer ok type of 'Err(...)'; add a Result<T, E> type annotation`, expr, 'N0316');
         }
         const [okT, errT] = resultTypes(expectedType);
         const valT = checkExpr(expr.expr, locals, deps, calledFns, errT);
-        if (valT !== errT) throw err(`Err(...) expects ${errT}, got ${valT}`, expr, 'V0316');
+        if (valT !== errT) throw err(`Err(...) expects ${errT}, got ${valT}`, expr, 'N0316');
         expr.okType = okT;
         expr.errType = errT;
         expr.inferredType = expectedType;
@@ -101,12 +101,12 @@ export function createTypeChecker({
       case 'IfExpr': {
         const ct = checkExpr(expr.cond, locals, deps, calledFns);
         if (ct !== 'bool') {
-          throw err(`'if' expression condition must be bool, got ${ct}`, expr, 'V0310');
+          throw err(`'if' expression condition must be bool, got ${ct}`, expr, 'N0310');
         }
         const tt = checkExpr(expr.thenExpr, locals, deps, calledFns, expectedType);
         const ft = checkExpr(expr.elseExpr, locals, deps, calledFns, expectedType || tt);
         if (tt !== ft) {
-          throw err(`'if' expression branches must match (${tt} vs ${ft})`, expr, 'V0311');
+          throw err(`'if' expression branches must match (${tt} vs ${ft})`, expr, 'N0311');
         }
         expr.inferredType = tt;
         return tt;
@@ -114,7 +114,7 @@ export function createTypeChecker({
       case 'MatchExpr': {
         const st = checkExpr(expr.subject, locals, deps, calledFns);
         if (expr.arms.length === 0) {
-          throw err(`'match' expression must have at least one arm`, expr, 'V0312');
+          throw err(`'match' expression must have at least one arm`, expr, 'N0312');
         }
         if (isOptionType(st)) {
           const innerT = optionInnerType(st);
@@ -122,10 +122,10 @@ export function createTypeChecker({
           let resultType = null;
           for (const arm of expr.arms) {
             if (arm.patternKind !== 'Some' && arm.patternKind !== 'None') {
-              throw err(`Expected 'Some(x)' or 'None' for ${st}`, arm, 'V0313');
+              throw err(`Expected 'Some(x)' or 'None' for ${st}`, arm, 'N0313');
             }
             if (covered.has(arm.patternKind)) {
-              throw err(`Duplicate match arm '${arm.patternKind}'`, arm, 'V0313');
+              throw err(`Duplicate match arm '${arm.patternKind}'`, arm, 'N0313');
             }
             covered.add(arm.patternKind);
             arm.tag = arm.patternKind === 'Some' ? 0 : 1;
@@ -141,10 +141,10 @@ export function createTypeChecker({
             arm.armLocals = armLocals;
             const bt = checkExpr(arm.body, armLocals, deps, calledFns, expectedType || resultType);
             if (resultType === null) resultType = bt;
-            else if (bt !== resultType) throw err(`Match arm type mismatch: expected ${resultType}, got ${bt}`, arm, 'V0314');
+            else if (bt !== resultType) throw err(`Match arm type mismatch: expected ${resultType}, got ${bt}`, arm, 'N0314');
           }
           if (!covered.has('Some') || !covered.has('None')) {
-            throw err(`Non-exhaustive match on '${st}': must handle Some and None`, expr, 'V0315');
+            throw err(`Non-exhaustive match on '${st}': must handle Some and None`, expr, 'N0315');
           }
           expr.matchKind = 'option';
           expr.inferredType = resultType;
@@ -156,10 +156,10 @@ export function createTypeChecker({
           let resultType = null;
           for (const arm of expr.arms) {
             if (arm.patternKind !== 'Ok' && arm.patternKind !== 'Err') {
-              throw err(`Expected 'Ok(x)' or 'Err(e)' for ${st}`, arm, 'V0313');
+              throw err(`Expected 'Ok(x)' or 'Err(e)' for ${st}`, arm, 'N0313');
             }
             if (covered.has(arm.patternKind)) {
-              throw err(`Duplicate match arm '${arm.patternKind}'`, arm, 'V0313');
+              throw err(`Duplicate match arm '${arm.patternKind}'`, arm, 'N0313');
             }
             covered.add(arm.patternKind);
             arm.tag = arm.patternKind === 'Ok' ? 0 : 1;
@@ -173,10 +173,10 @@ export function createTypeChecker({
             arm.armLocals = armLocals;
             const bt = checkExpr(arm.body, armLocals, deps, calledFns, expectedType || resultType);
             if (resultType === null) resultType = bt;
-            else if (bt !== resultType) throw err(`Match arm type mismatch: expected ${resultType}, got ${bt}`, arm, 'V0314');
+            else if (bt !== resultType) throw err(`Match arm type mismatch: expected ${resultType}, got ${bt}`, arm, 'N0314');
           }
           if (!covered.has('Ok') || !covered.has('Err')) {
-            throw err(`Non-exhaustive match on '${st}': must handle Ok and Err`, expr, 'V0315');
+            throw err(`Non-exhaustive match on '${st}': must handle Ok and Err`, expr, 'N0315');
           }
           expr.matchKind = 'result';
           expr.inferredType = resultType;
@@ -184,31 +184,31 @@ export function createTypeChecker({
         }
         const enumDef = enums.get(st);
         if (!enumDef) {
-          throw err(`'match' subject must be an enum, Option, or Result, got '${st}'`, expr, 'V0312');
+          throw err(`'match' subject must be an enum, Option, or Result, got '${st}'`, expr, 'N0312');
         }
         const covered = new Set();
         let resultType = null;
         for (const arm of expr.arms) {
           if (arm.patternKind !== 'Enum' || arm.enumName !== enumDef.name) {
-            throw err(`Expected variant of enum '${enumDef.name}'`, arm, 'V0313');
+            throw err(`Expected variant of enum '${enumDef.name}'`, arm, 'N0313');
           }
           if (!enumDef.variants.has(arm.variant)) {
-            throw err(`Enum '${enumDef.name}' has no variant '${arm.variant}'`, arm, 'V0313');
+            throw err(`Enum '${enumDef.name}' has no variant '${arm.variant}'`, arm, 'N0313');
           }
           if (covered.has(arm.variant)) {
-            throw err(`Duplicate match arm '${enumDef.name}.${arm.variant}'`, arm, 'V0313');
+            throw err(`Duplicate match arm '${enumDef.name}.${arm.variant}'`, arm, 'N0313');
           }
           covered.add(arm.variant);
           arm.tag = enumDef.variants.get(arm.variant);
           const bt = checkExpr(arm.body, locals, deps, calledFns, expectedType || resultType);
           if (resultType === null) resultType = bt;
           else if (bt !== resultType) {
-            throw err(`Match arm type mismatch: expected ${resultType}, got ${bt}`, arm, 'V0314');
+            throw err(`Match arm type mismatch: expected ${resultType}, got ${bt}`, arm, 'N0314');
           }
         }
         for (const v of enumDef.variants.keys()) {
           if (!covered.has(v)) {
-            throw err(`Non-exhaustive match on '${enumDef.name}': missing '${enumDef.name}.${v}'`, expr, 'V0315');
+            throw err(`Non-exhaustive match on '${enumDef.name}': missing '${enumDef.name}.${v}'`, expr, 'N0315');
           }
         }
         expr.matchKind = 'enum';
@@ -235,20 +235,20 @@ export function createTypeChecker({
           expr.inferredType = fType;
           return fType;
         }
-        throw err(`Undefined variable '${expr.name}'`, expr, 'V0320');
+        throw err(`Undefined variable '${expr.name}'`, expr, 'N0320');
       }
       case 'PreviewExpr': {
         const target = functions.get(expr.fnName);
         if (!target) {
-          throw err(`Undefined function '${expr.fnName}' in preview`, expr, 'V0321');
+          throw err(`Undefined function '${expr.fnName}' in preview`, expr, 'N0321');
         }
         if (expr.args.length !== target.params.length) {
-          throw err(`Function '${expr.fnName}' expects ${target.params.length} args, got ${expr.args.length}`, expr, 'V0323');
+          throw err(`Function '${expr.fnName}' expects ${target.params.length} args, got ${expr.args.length}`, expr, 'N0323');
         }
         for (let i = 0; i < expr.args.length; i++) {
           const argType = checkExpr(expr.args[i], locals, deps, calledFns, target.params[i].varType);
           if (argType !== target.params[i].varType) {
-            throw err(`Arg ${i + 1} of '${expr.name || expr.fnName}' expects ${target.params[i].varType}, got ${argType}`, expr, 'V0324');
+            throw err(`Arg ${i + 1} of '${expr.name || expr.fnName}' expects ${target.params[i].varType}, got ${argType}`, expr, 'N0324');
           }
         }
         expr.inferredType = 'bool';
@@ -309,7 +309,7 @@ export function createTypeChecker({
         }
         if (expr.name === 'can_undo' || expr.name === 'can_redo') {
           if (!historyEnabled) {
-            throw err(`${expr.name}() requires 'history limit N' declaration`, expr, 'V0325');
+            throw err(`${expr.name}() requires 'history limit N' declaration`, expr, 'N0325');
           }
           if (expr.args.length !== 0) throw err(`${expr.name}() takes 0 arguments`, expr);
           expr.inferredType = 'bool';
@@ -324,15 +324,15 @@ export function createTypeChecker({
           if (states.has(expr.name) && deps) deps.add(expr.name);
           const sig = parseFnType(fnVarType);
           if (sig.returnType === 'void') {
-            throw err(`Void function '${expr.name}' cannot be used in expression`, expr, 'V0322');
+            throw err(`Void function '${expr.name}' cannot be used in expression`, expr, 'N0322');
           }
           if (expr.args.length !== sig.params.length) {
-            throw err(`Function '${expr.name}' expects ${sig.params.length} args, got ${expr.args.length}`, expr, 'V0323');
+            throw err(`Function '${expr.name}' expects ${sig.params.length} args, got ${expr.args.length}`, expr, 'N0323');
           }
           for (let i = 0; i < expr.args.length; i++) {
             const argType = checkExpr(expr.args[i], locals, deps, calledFns, sig.params[i]);
             if (argType !== sig.params[i]) {
-              throw err(`Arg ${i + 1} of '${expr.name}' expects ${sig.params[i]}, got ${argType}`, expr, 'V0324');
+              throw err(`Arg ${i + 1} of '${expr.name}' expects ${sig.params[i]}, got ${argType}`, expr, 'N0324');
             }
           }
           expr.isIndirectCall = true;
@@ -342,18 +342,18 @@ export function createTypeChecker({
         }
         const target = functions.get(expr.name) || externs.get(expr.name);
         if (!target) {
-          throw err(`Undefined function '${expr.name}'`, expr, 'V0321');
+          throw err(`Undefined function '${expr.name}'`, expr, 'N0321');
         }
         if (target.returnType === 'void') {
-          throw err(`Void function '${expr.name}' cannot be used in expression`, expr, 'V0322');
+          throw err(`Void function '${expr.name}' cannot be used in expression`, expr, 'N0322');
         }
         if (expr.args.length !== target.params.length) {
-          throw err(`Function '${expr.name}' expects ${target.params.length} args, got ${expr.args.length}`, expr, 'V0323');
+          throw err(`Function '${expr.name}' expects ${target.params.length} args, got ${expr.args.length}`, expr, 'N0323');
         }
         for (let i = 0; i < expr.args.length; i++) {
           const argType = checkExpr(expr.args[i], locals, deps, calledFns, target.params[i].varType);
           if (argType !== target.params[i].varType) {
-            throw err(`Arg ${i + 1} of '${expr.name}' expects ${target.params[i].varType}, got ${argType}`, expr, 'V0324');
+            throw err(`Arg ${i + 1} of '${expr.name}' expects ${target.params[i].varType}, got ${argType}`, expr, 'N0324');
           }
         }
         if (calledFns && functions.has(expr.name)) calledFns.add(expr.name);
@@ -364,22 +364,22 @@ export function createTypeChecker({
       case 'StructLit': {
         const stDef = structs.get(expr.name);
         if (!stDef) {
-          throw err(`Undefined struct '${expr.name}'`, expr, 'V0330');
+          throw err(`Undefined struct '${expr.name}'`, expr, 'N0330');
         }
         const seen = new Set();
         for (const f of expr.fields) {
           const fDef = stDef.fields.get(f.name);
           if (!fDef) {
-            throw err(`Unknown field '${f.name}' on struct '${expr.name}'`, expr, 'V0331');
+            throw err(`Unknown field '${f.name}' on struct '${expr.name}'`, expr, 'N0331');
           }
           const ft = checkExpr(f.value, locals, deps, calledFns);
           if (ft !== fDef.varType) {
-            throw err(`Field '${f.name}' expects ${fDef.varType}, got ${ft}`, expr, 'V0332');
+            throw err(`Field '${f.name}' expects ${fDef.varType}, got ${ft}`, expr, 'N0332');
           }
           seen.add(f.name);
         }
         if (seen.size !== stDef.fields.size) {
-          throw err(`Incomplete struct literal for '${expr.name}'`, expr, 'V0333');
+          throw err(`Incomplete struct literal for '${expr.name}'`, expr, 'N0333');
         }
         expr.structDef = stDef;
         expr.inferredType = expr.name;
@@ -390,7 +390,7 @@ export function createTypeChecker({
         if (expr.object.kind === 'Var' && !locals.has(expr.object.name) && !states.has(expr.object.name) && enums.has(expr.object.name)) {
           const enumDef = enums.get(expr.object.name);
           if (!enumDef.variants.has(expr.field)) {
-            throw err(`Enum '${enumDef.name}' has no variant '${expr.field}'`, expr, 'V0313');
+            throw err(`Enum '${enumDef.name}' has no variant '${expr.field}'`, expr, 'N0313');
           }
           expr.isEnumVariant = true;
           expr.enumTag = enumDef.variants.get(expr.field);
@@ -400,11 +400,11 @@ export function createTypeChecker({
         const objType = checkExpr(expr.object, locals, deps, calledFns);
         const stDef = structs.get(objType);
         if (!stDef) {
-          throw err(`Type '${objType}' is not a struct`, expr, 'V0334');
+          throw err(`Type '${objType}' is not a struct`, expr, 'N0334');
         }
         const fDef = stDef.fields.get(expr.field);
         if (!fDef) {
-          throw err(`Struct '${objType}' has no field '${expr.field}'`, expr, 'V0335');
+          throw err(`Struct '${objType}' has no field '${expr.field}'`, expr, 'N0335');
         }
         expr.fieldDef = fDef;
         expr.inferredType = fDef.varType;
@@ -413,11 +413,11 @@ export function createTypeChecker({
       case 'Index': {
         const objType = checkExpr(expr.object, locals, deps, calledFns);
         if (!isListType(objType)) {
-          throw err(`Cannot index into non-list type '${objType}'`, expr, 'V0340');
+          throw err(`Cannot index into non-list type '${objType}'`, expr, 'N0340');
         }
         const idxType = checkExpr(expr.index, locals, deps, calledFns);
         if (idxType !== 'i32') {
-          throw err(`List index must be i32, got ${idxType}`, expr, 'V0341');
+          throw err(`List index must be i32, got ${idxType}`, expr, 'N0341');
         }
         const elemT = listElemType(objType);
         expr.inferredType = elemT;
@@ -447,10 +447,10 @@ export function createTypeChecker({
             expr.inferredType = `Option<${vT}>`;
             return expr.inferredType;
           }
-          throw err(`Unknown Map method '${expr.method}'`, expr, 'V0343');
+          throw err(`Unknown Map method '${expr.method}'`, expr, 'N0343');
         }
         if (!isListType(objType)) {
-          throw err(`Type '${objType}' has no methods`, expr, 'V0342');
+          throw err(`Type '${objType}' has no methods`, expr, 'N0342');
         }
         const elemT = listElemType(objType);
         if (expr.method === 'len') {
@@ -472,7 +472,7 @@ export function createTypeChecker({
         }
         if (['map', 'filter', 'any', 'all', 'count', 'find'].includes(expr.method)) {
           if (expr.args.length !== 1 || expr.args[0].kind !== 'Lambda') {
-            throw err(`${expr.method}() expects a single lambda argument (x) => expr`, expr, 'V0344');
+            throw err(`${expr.method}() expects a single lambda argument (x) => expr`, expr, 'N0344');
           }
           const lam = expr.args[0];
           const paramName = lam.params[0];
@@ -498,7 +498,7 @@ export function createTypeChecker({
           else locals.delete(paramName);
 
           if (expr.method !== 'map' && bodyType !== 'bool') {
-            throw err(`${expr.method}() predicate must return bool, got ${bodyType}`, lam, 'V0345');
+            throw err(`${expr.method}() predicate must return bool, got ${bodyType}`, lam, 'N0345');
           }
 
           let retType;
@@ -524,15 +524,15 @@ export function createTypeChecker({
           expr.inferredType = retType;
           return retType;
         }
-        throw err(`Method '${expr.method}' cannot be used in expression (or does not exist on ${objType})`, expr, 'V0343');
+        throw err(`Method '${expr.method}' cannot be used in expression (or does not exist on ${objType})`, expr, 'N0343');
       }
       case 'Unary': {
         const t = checkExpr(expr.expr, locals, deps, calledFns);
         if (expr.op === '-' && t !== 'i32' && t !== 'f64') {
-          throw err(`Unary '-' requires i32 or f64, got ${t}`, expr, 'V0350');
+          throw err(`Unary '-' requires i32 or f64, got ${t}`, expr, 'N0350');
         }
         if (expr.op === '!' && t !== 'bool') {
-          throw err(`Unary '!' requires bool, got ${t}`, expr, 'V0350');
+          throw err(`Unary '!' requires bool, got ${t}`, expr, 'N0350');
         }
         expr.inferredType = t;
         return t;
@@ -541,7 +541,7 @@ export function createTypeChecker({
         const lt = checkExpr(expr.left, locals, deps, calledFns);
         const rt = checkExpr(expr.right, locals, deps, calledFns);
         if (lt !== rt) {
-          throw err(`Type mismatch in '${expr.op}' (${lt} vs ${rt})`, expr, 'V0351');
+          throw err(`Type mismatch in '${expr.op}' (${lt} vs ${rt})`, expr, 'N0351');
         }
         if (expr.op === '+' && lt === 'str') {
           expr.inferredType = 'str';
@@ -549,17 +549,17 @@ export function createTypeChecker({
         }
         if (['+', '-', '*', '/', '%'].includes(expr.op)) {
           if (lt !== 'i32' && lt !== 'f64') {
-            throw err(`Operator '${expr.op}' requires i32 or f64, got ${lt}`, expr, 'V0352');
+            throw err(`Operator '${expr.op}' requires i32 or f64, got ${lt}`, expr, 'N0352');
           }
           if (expr.op === '%' && lt === 'f64') {
-            throw err(`Operator '%' is only supported for i32`, expr, 'V0352');
+            throw err(`Operator '%' is only supported for i32`, expr, 'N0352');
           }
           expr.inferredType = lt;
           return lt;
         }
         if (expr.op === '&&' || expr.op === '||') {
           if (lt !== 'bool') {
-            throw err(`Logical operator '${expr.op}' requires bool, got ${lt}`, expr, 'V0353');
+            throw err(`Logical operator '${expr.op}' requires bool, got ${lt}`, expr, 'N0353');
           }
           expr.inferredType = 'bool';
           return 'bool';
@@ -571,7 +571,7 @@ export function createTypeChecker({
         if (expectedType && isFnType(expectedType)) {
           const sig = parseFnType(expectedType);
           if (expr.params.length !== sig.params.length) {
-            throw err(`Lambda expects ${sig.params.length} params, got ${expr.params.length}`, expr, 'V0344');
+            throw err(`Lambda expects ${sig.params.length} params, got ${expr.params.length}`, expr, 'N0344');
           }
           const lamName = `__lam_${fnLocalsMap.size}_${Math.floor(Math.random() * 1e6)}_${expr.line || 0}_${expr.col || 0}`;
           const lamLocals = new Map();
@@ -585,7 +585,7 @@ export function createTypeChecker({
           const lamWrites = new Set();
           const bodyRet = checkExpr(expr.body, lamLocals, lamReads, lamCallees, sig.returnType === 'void' ? null : sig.returnType);
           if (sig.returnType !== 'void' && bodyRet !== sig.returnType) {
-            throw err(`Lambda return type mismatch: expected ${sig.returnType}, got ${bodyRet}`, expr, 'V0345');
+            throw err(`Lambda return type mismatch: expected ${sig.returnType}, got ${bodyRet}`, expr, 'N0345');
           }
           const lamBody = sig.returnType === 'void'
             ? [{ kind: 'Return', expr: null, line: expr.line, col: expr.col }]
@@ -608,12 +608,12 @@ export function createTypeChecker({
           expr.inferredType = expectedType;
           return expectedType;
         }
-        throw err(`Lambdas must have a known fn(...) -> T type or be used in List methods (.map, .filter, .any, .all, .count, .find)`, expr, 'V0344');
+        throw err(`Lambdas must have a known fn(...) -> T type or be used in List methods (.map, .filter, .any, .all, .count, .find)`, expr, 'N0344');
       }
       case 'Await':
-        throw err(`'await' can only be used inside an 'async fn' with fetch_text(url)`, expr, 'V0395');
+        throw err(`'await' can only be used inside an 'async fn' with fetch_text(url)`, expr, 'N0395');
       default:
-        throw err(`Unknown expr kind ${expr.kind}`, expr, 'V0399');
+        throw err(`Unknown expr kind ${expr.kind}`, expr, 'N0399');
     }
   };
 
@@ -623,11 +623,11 @@ export function createTypeChecker({
     for (const stmt of stmts) {
       if (stmt.kind === 'Let') {
         if (locals.has(stmt.name)) {
-          throw err(`Duplicate local '${stmt.name}'`, stmt, 'V0360');
+          throw err(`Duplicate local '${stmt.name}'`, stmt, 'N0360');
         }
         const t = checkExpr(stmt.expr, locals, reads, callees, stmt.varType);
         if (t !== stmt.varType) {
-          throw err(`Cannot assign ${t} to ${stmt.varType} '${stmt.name}'`, stmt, 'V0361');
+          throw err(`Cannot assign ${t} to ${stmt.varType} '${stmt.name}'`, stmt, 'N0361');
         }
         locals.set(stmt.name, { varType: stmt.varType, idx: locals.size });
       } else if (stmt.kind === 'Assign') {
@@ -638,29 +638,29 @@ export function createTypeChecker({
         if (locals.has(stmt.name)) {
           const target = locals.get(stmt.name);
           if (t !== target.varType) {
-            throw err(`Type mismatch assigning ${t} to '${stmt.name}' (${target.varType})`, stmt, 'V0362');
+            throw err(`Type mismatch assigning ${t} to '${stmt.name}' (${target.varType})`, stmt, 'N0362');
           }
         } else if (states.has(stmt.name)) {
           const target = states.get(stmt.name);
           if (t !== target.varType) {
-            throw err(`Type mismatch assigning ${t} to state '${stmt.name}' (${target.varType})`, stmt, 'V0362');
+            throw err(`Type mismatch assigning ${t} to state '${stmt.name}' (${target.varType})`, stmt, 'N0362');
           }
           writes.add(stmt.name);
         } else {
-          throw err(`Undefined variable '${stmt.name}'`, stmt, 'V0320');
+          throw err(`Undefined variable '${stmt.name}'`, stmt, 'N0320');
         }
       } else if (stmt.kind === 'FieldAssign') {
         let objType = null;
         const isLocal = locals.has(stmt.objectName);
         if (isLocal) objType = locals.get(stmt.objectName).varType;
         else if (states.has(stmt.objectName)) objType = states.get(stmt.objectName).varType;
-        else throw err(`Undefined variable '${stmt.objectName}'`, stmt, 'V0320');
+        else throw err(`Undefined variable '${stmt.objectName}'`, stmt, 'N0320');
         const stDef = structs.get(objType);
-        if (!stDef) throw err(`Type '${objType}' is not a struct`, stmt, 'V0334');
+        if (!stDef) throw err(`Type '${objType}' is not a struct`, stmt, 'N0334');
         const fDef = stDef.fields.get(stmt.field);
-        if (!fDef) throw err(`Struct '${objType}' has no field '${stmt.field}'`, stmt, 'V0335');
+        if (!fDef) throw err(`Struct '${objType}' has no field '${stmt.field}'`, stmt, 'N0335');
         const vt = checkExpr(stmt.expr, locals, reads, callees);
-        if (vt !== fDef.varType) throw err(`Field '${stmt.field}' expects ${fDef.varType}, got ${vt}`, stmt, 'V0332');
+        if (vt !== fDef.varType) throw err(`Field '${stmt.field}' expects ${fDef.varType}, got ${vt}`, stmt, 'N0332');
         stmt.fieldDef = fDef;
         if (!isLocal) {
           writes.add(stmt.objectName);
@@ -675,17 +675,17 @@ export function createTypeChecker({
         const isLocal = locals.has(stmt.objectName);
         if (isLocal) objType = locals.get(stmt.objectName).varType;
         else if (states.has(stmt.objectName)) objType = states.get(stmt.objectName).varType;
-        else throw err(`Undefined variable '${stmt.objectName}'`, stmt, 'V0320');
-        if (!isListType(objType)) throw err(`Cannot index non-list '${stmt.objectName}'`, stmt, 'V0340');
+        else throw err(`Undefined variable '${stmt.objectName}'`, stmt, 'N0320');
+        if (!isListType(objType)) throw err(`Cannot index non-list '${stmt.objectName}'`, stmt, 'N0340');
         const elemT = listElemType(objType);
         const stDef = structs.get(elemT);
-        if (!stDef) throw err(`List element type '${elemT}' is not a struct`, stmt, 'V0334');
+        if (!stDef) throw err(`List element type '${elemT}' is not a struct`, stmt, 'N0334');
         const fDef = stDef.fields.get(stmt.field);
-        if (!fDef) throw err(`Struct '${elemT}' has no field '${stmt.field}'`, stmt, 'V0335');
+        if (!fDef) throw err(`Struct '${elemT}' has no field '${stmt.field}'`, stmt, 'N0335');
         const it = checkExpr(stmt.index, locals, reads, callees);
-        if (it !== 'i32') throw err(`Index must be i32, got ${it}`, stmt, 'V0341');
+        if (it !== 'i32') throw err(`Index must be i32, got ${it}`, stmt, 'N0341');
         const vt = checkExpr(stmt.expr, locals, reads, callees);
-        if (vt !== fDef.varType) throw err(`Field '${stmt.field}' expects ${fDef.varType}, got ${vt}`, stmt, 'V0332');
+        if (vt !== fDef.varType) throw err(`Field '${stmt.field}' expects ${fDef.varType}, got ${vt}`, stmt, 'N0332');
         stmt.fieldDef = fDef;
         stmt.isState = states.has(stmt.objectName);
         if (stmt.isState) writes.add(stmt.objectName);
@@ -694,7 +694,7 @@ export function createTypeChecker({
         const isLocal = locals.has(stmt.objectName);
         if (isLocal) targetType = locals.get(stmt.objectName).varType;
         else if (states.has(stmt.objectName)) targetType = states.get(stmt.objectName).varType;
-        else throw err(`Undefined variable '${stmt.objectName}'`, stmt, 'V0320');
+        else throw err(`Undefined variable '${stmt.objectName}'`, stmt, 'N0320');
 
         if (isMapType(targetType)) {
           const [kT, vT] = mapTypes(targetType);
@@ -707,13 +707,13 @@ export function createTypeChecker({
           } else if (stmt.method === 'clear') {
             if (stmt.args.length !== 0) throw err(`Map.clear() expects 0 arguments`, stmt);
           } else {
-            throw err(`Unknown Map method '${stmt.method}'`, stmt, 'V0343');
+            throw err(`Unknown Map method '${stmt.method}'`, stmt, 'N0343');
           }
           if (!isLocal) writes.add(stmt.objectName);
           continue;
         }
         if (!isListType(targetType)) {
-          throw err(`Type '${targetType}' does not support method '${stmt.method}'`, stmt, 'V0342');
+          throw err(`Type '${targetType}' does not support method '${stmt.method}'`, stmt, 'N0342');
         }
         stmt.objectType = targetType;
         const elemT = listElemType(targetType);
@@ -734,56 +734,56 @@ export function createTypeChecker({
           if (it !== 'i32') throw err(`set() index must be i32, got ${it}`, stmt);
           if (vt !== elemT) throw err(`set() value must be ${elemT}, got ${vt}`, stmt);
         } else {
-          throw err(`Unknown list method '${stmt.method}'`, stmt, 'V0343');
+          throw err(`Unknown list method '${stmt.method}'`, stmt, 'N0343');
         }
         if (!isLocal && LIST_MUTATORS.has(stmt.method)) {
           writes.add(stmt.objectName);
         }
       } else if (stmt.kind === 'CallStmt') {
         if (stmt.name === 'navigate') {
-          if (stmt.args.length !== 1) throw err(`navigate(path) expects 1 argument`, stmt, 'V0323');
+          if (stmt.args.length !== 1) throw err(`navigate(path) expects 1 argument`, stmt, 'N0323');
           const pt = checkExpr(stmt.args[0], locals, reads, callees, 'str');
-          if (pt !== 'str') throw err(`navigate() path must be str`, stmt, 'V0324');
+          if (pt !== 'str') throw err(`navigate() path must be str`, stmt, 'N0324');
           stmt.isNavigate = true;
           continue;
         }
         if (stmt.name === 'fetch_text') {
           if (stmt.args.length !== 2 || stmt.args[1].kind !== 'Var') {
-            throw err(`fetch_text(url, callback) expects (str, fn_name)`, stmt, 'V0323');
+            throw err(`fetch_text(url, callback) expects (str, fn_name)`, stmt, 'N0323');
           }
           const ut = checkExpr(stmt.args[0], locals, reads, callees, 'str');
-          if (ut !== 'str') throw err(`fetch_text() url must be str, got ${ut}`, stmt, 'V0324');
+          if (ut !== 'str') throw err(`fetch_text() url must be str, got ${ut}`, stmt, 'N0324');
           const cb = functions.get(stmt.args[1].name);
           if (!cb || cb.params.length !== 1 || cb.params[0].varType !== 'Result<str,str>') {
-            throw err(`fetch_text() callback '${stmt.args[1].name}' must take (Result<str,str>)`, stmt, 'V0324');
+            throw err(`fetch_text() callback '${stmt.args[1].name}' must take (Result<str,str>)`, stmt, 'N0324');
           }
           stmt.isFetch = true;
           continue;
         }
         if (stmt.name === 'after' || stmt.name === 'every') {
           if (stmt.args.length !== 2 || stmt.args[1].kind !== 'Var') {
-            throw err(`${stmt.name}(ms, fn_name) expects (i32, fn_name)`, stmt, 'V0323');
+            throw err(`${stmt.name}(ms, fn_name) expects (i32, fn_name)`, stmt, 'N0323');
           }
           const msT = checkExpr(stmt.args[0], locals, reads, callees, 'i32');
-          if (msT !== 'i32') throw err(`${stmt.name}() delay must be i32`, stmt, 'V0324');
+          if (msT !== 'i32') throw err(`${stmt.name}() delay must be i32`, stmt, 'N0324');
           const cb = functions.get(stmt.args[1].name);
           if (!cb || cb.params.length !== 0) {
-            throw err(`${stmt.name}() callback '${stmt.args[1].name}' must take 0 args`, stmt, 'V0324');
+            throw err(`${stmt.name}() callback '${stmt.args[1].name}' must take 0 args`, stmt, 'N0324');
           }
           stmt.isTimer = true;
           continue;
         }
         const target = functions.get(stmt.name) || externs.get(stmt.name);
         if (!target) {
-          throw err(`Undefined function '${stmt.name}'`, stmt, 'V0321');
+          throw err(`Undefined function '${stmt.name}'`, stmt, 'N0321');
         }
         if (stmt.args.length !== target.params.length) {
-          throw err(`Function '${stmt.name}' expects ${target.params.length} args, got ${stmt.args.length}`, stmt, 'V0323');
+          throw err(`Function '${stmt.name}' expects ${target.params.length} args, got ${stmt.args.length}`, stmt, 'N0323');
         }
         for (let i = 0; i < stmt.args.length; i++) {
           const argType = checkExpr(stmt.args[i], locals, reads, callees, target.params[i].varType);
           if (argType !== target.params[i].varType) {
-            throw err(`Arg ${i + 1} of '${stmt.name}' expects ${target.params[i].varType}, got ${argType}`, stmt, 'V0324');
+            throw err(`Arg ${i + 1} of '${stmt.name}' expects ${target.params[i].varType}, got ${argType}`, stmt, 'N0324');
           }
         }
         stmt.isExtern = externs.has(stmt.name);
@@ -791,20 +791,20 @@ export function createTypeChecker({
       } else if (stmt.kind === 'If') {
         const ct = checkExpr(stmt.cond, locals, reads, callees);
         if (ct !== 'bool') {
-          throw err(`'if' condition must be bool, got ${ct}`, stmt, 'V0310');
+          throw err(`'if' condition must be bool, got ${ct}`, stmt, 'N0310');
         }
         checkBlock(stmt.thenBranch, locals, currentFn, reads, callees, writes);
         if (stmt.elseBranch) checkBlock(stmt.elseBranch, locals, currentFn, reads, callees, writes);
       } else if (stmt.kind === 'While') {
         const ct = checkExpr(stmt.cond, locals, reads, callees);
         if (ct !== 'bool') {
-          throw err(`'while' condition must be bool, got ${ct}`, stmt, 'V0310');
+          throw err(`'while' condition must be bool, got ${ct}`, stmt, 'N0310');
         }
         checkBlock(stmt.body, locals, currentFn, reads, callees, writes);
       } else if (stmt.kind === 'ForStmt') {
         const listType = checkExpr(stmt.listExpr, locals, reads, callees);
         if (!isListType(listType)) {
-          throw err(`'for' requires a List<T>, got ${listType}`, stmt, 'V0344');
+          throw err(`'for' requires a List<T>, got ${listType}`, stmt, 'N0344');
         }
         const elemT = listElemType(listType);
         stmt.elemType = elemT;
@@ -832,41 +832,41 @@ export function createTypeChecker({
       } else if (stmt.kind === 'Spawn') {
         const workerFn = functions.get(stmt.fnName);
         if (!workerFn || !workerFn.isWorker) {
-          throw err(`spawn target '${stmt.fnName}' must be a 'worker fn'`, stmt, 'V0391');
+          throw err(`spawn target '${stmt.fnName}' must be a 'worker fn'`, stmt, 'N0391');
         }
         const cbFn = functions.get(stmt.callbackName);
         if (!cbFn) {
-          throw err(`spawn callback '${stmt.callbackName}' not found`, stmt, 'V0391');
+          throw err(`spawn callback '${stmt.callbackName}' not found`, stmt, 'N0391');
         }
         if (stmt.args.length !== workerFn.params.length) {
-          throw err(`worker fn '${stmt.fnName}' expects ${workerFn.params.length} args`, stmt, 'V0391');
+          throw err(`worker fn '${stmt.fnName}' expects ${workerFn.params.length} args`, stmt, 'N0391');
         }
         for (let i = 0; i < stmt.args.length; i++) {
           const at = checkExpr(stmt.args[i], locals, reads, callees, workerFn.params[i].varType);
           if (at !== workerFn.params[i].varType) {
-            throw err(`Arg ${i + 1} of '${stmt.fnName}' expects ${workerFn.params[i].varType}, got ${at}`, stmt, 'V0391');
+            throw err(`Arg ${i + 1} of '${stmt.fnName}' expects ${workerFn.params[i].varType}, got ${at}`, stmt, 'N0391');
           }
         }
         if (cbFn.params.length !== 1 || cbFn.params[0].varType !== workerFn.returnType) {
-          throw err(`Callback '${stmt.callbackName}' must take (${workerFn.returnType})`, stmt, 'V0391');
+          throw err(`Callback '${stmt.callbackName}' must take (${workerFn.returnType})`, stmt, 'N0391');
         }
       } else if (stmt.kind === 'Assert') {
         const ct = checkExpr(stmt.expr, locals, reads, callees);
         if (ct !== 'bool') {
-          throw err(`'assert' condition must be bool, got ${ct}`, stmt, 'V0365');
+          throw err(`'assert' condition must be bool, got ${ct}`, stmt, 'N0365');
         }
       } else if (stmt.kind === 'Return') {
         if (currentFn.returnType === 'void') {
           if (stmt.expr) {
-            throw err(`Void function '${currentFn.name}' cannot return a value`, stmt, 'V0363');
+            throw err(`Void function '${currentFn.name}' cannot return a value`, stmt, 'N0363');
           }
         } else {
           if (!stmt.expr) {
-            throw err(`Function '${currentFn.name}' must return ${currentFn.returnType}`, stmt, 'V0363');
+            throw err(`Function '${currentFn.name}' must return ${currentFn.returnType}`, stmt, 'N0363');
           }
           const rt = checkExpr(stmt.expr, locals, reads, callees, currentFn.returnType);
           if (rt !== currentFn.returnType) {
-            throw err(`Return type mismatch: expected ${currentFn.returnType}, got ${rt}`, stmt, 'V0364');
+            throw err(`Return type mismatch: expected ${currentFn.returnType}, got ${rt}`, stmt, 'N0364');
           }
         }
       }

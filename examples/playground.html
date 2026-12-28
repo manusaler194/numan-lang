@@ -172,7 +172,7 @@
     };
 
     const loadPreset = async (name) => {
-      const url = name === 'cart' ? '/examples/cart.volt' : name === 'todo' ? '/examples/todo.volt' : '/examples/counter.volt';
+      const url = name === 'cart' ? '/examples/cart.numan' : name === 'todo' ? '/examples/todo.numan' : '/examples/counter.numan';
       const src = await (await fetch(url)).text();
       editor.value = src;
       await compileAndRun();

@@ -488,7 +488,7 @@ export function createExprEmitter(ctx) {
               out.push(OP.I32_CONST, 2); // code 2 = div by zero
               out.push(OP.I32_CONST, ...encodeSLEB128(expr.line || 0));
               out.push(OP.I32_CONST, 0, OP.I32_CONST, 0);
-              out.push(OP.CALL, 27); // volt_panic
+              out.push(OP.CALL, 27); // numan_panic
               out.push(OP.UNREACHABLE);
             out.push(OP.END);
             out.push(OP.GLOBAL_GET, ...encodeULEB128(scratchIdxGlobalIdx));

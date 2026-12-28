@@ -2,13 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { compileVolt, compileVoltProject, analyzeVolt, compileNuman, analyzeNuman, getWebMcpTools, generateTypeDeclarations } from '../src/compiler.mjs';
-import { breakVolt, breakNuman, replayVolt, whyReplay, prerenderVoltHtml } from '../src/breaker.mjs';
+import { compileNuman, compileNumanProject, analyzeNuman, getWebMcpTools, generateTypeDeclarations } from '../src/compiler.mjs';
+import { breakNuman, replayNuman, whyReplay, prerenderNumanHtml } from '../src/breaker.mjs';
 import { formatNuman, fixNuman } from '../src/format.mjs';
-import { mountVoltBytes } from '../runtime/volt-bridge.mjs';
 import { mountNumanBytes } from '../runtime/numan-bridge.mjs';
-import numanPlugin from '../packages/vite-plugin-volt/index.mjs';
-import { createLspSession } from '../bin/volt-lsp.mjs';
+import numanPlugin from '../packages/vite-plugin-numan/index.mjs';
+import { createLspSession } from '../bin/numan-lsp.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -37,7 +36,7 @@ function createMockEnv() {
   };
   const writeLenStr = (text) => {
     const bytes = encoder.encode(text);
-    const ptr = exports.__volt_alloc(4 + bytes.length);
+    const ptr = exports.__numan_alloc(4 + bytes.length);
     new DataView(memory.buffer).setInt32(ptr, bytes.length, true);
     new Uint8Array(memory.buffer, ptr + 4, bytes.length).set(bytes);
     return ptr;
@@ -56,11 +55,11 @@ function createMockEnv() {
   };
 
   const takeSnapshot = () => {
-    const gBuf = exports.__volt_get_globals_buf();
-    const gSz = exports.__volt_get_globals_size();
-    exports.__volt_save_globals();
-    const fromBase = exports.__volt_get_from_base();
-    const heapPtr = exports.__volt_get_heap_ptr();
+    const gBuf = exports.__numan_get_globals_buf();
+    const gSz = exports.__numan_get_globals_size();
+    exports.__numan_save_globals();
+    const fromBase = exports.__numan_get_from_base();
+    const heapPtr = exports.__numan_get_heap_ptr();
     const used = Math.max(0, heapPtr - fromBase);
     return {
       fromBase,
@@ -70,12 +69,12 @@ function createMockEnv() {
     };
   };
   const restoreSnapshot = (snap) => {
-    const gBuf = exports.__volt_get_globals_buf();
+    const gBuf = exports.__numan_get_globals_buf();
     new Uint8Array(memory.buffer, gBuf, snap.globals.length).set(snap.globals);
     if (snap.heap.length > 0) new Uint8Array(memory.buffer, snap.fromBase, snap.heap.length).set(snap.heap);
-    exports.__volt_set_from_base(snap.fromBase);
-    exports.__volt_set_heap_ptr(snap.heapPtr);
-    exports.__volt_restore_globals();
+    exports.__numan_set_from_base(snap.fromBase);
+    exports.__numan_set_heap_ptr(snap.heapPtr);
+    exports.__numan_restore_globals();
   };
 
   const env = {
@@ -151,7 +150,7 @@ function createMockEnv() {
     set_prop_bool(elId, kPtr, kLen, val) { nodes[elId][readStr(kPtr, kLen)] = Boolean(val); },
     on_change_arg(elId, fnIdx, arg0) { handlers.set(elId, { kind: 'change_arg', fnIdx, arg0 }); },
     set_attr_str_ptr(elId, kPtr, kLen, strPtr) { nodes[elId].attrs[readStr(kPtr, kLen)] = readLenStr(strPtr); },
-    volt_panic(code, line, a, b) {
+    numan_panic(code, line, a, b) {
       let message = `panic ${code}`;
       if (code === 1) message = `bounds ${a}/${b} @L${line}`;
       else if (code === 2) message = `div0 @L${line}`;
@@ -242,13 +241,13 @@ function createMockEnv() {
 }
 
 // 1. Counter
-console.log('1. Testing examples/counter.volt...');
-const counterWasm = compileVolt(fs.readFileSync(path.join(ROOT, 'examples/counter.volt'), 'utf8'));
+console.log('1. Testing examples/counter.numan...');
+const counterWasm = compileNuman(fs.readFileSync(path.join(ROOT, 'examples/counter.numan'), 'utf8'));
 assert.equal(WebAssembly.validate(counterWasm), true);
 const mockCounter = createMockEnv();
 const counterInst = (await WebAssembly.instantiate(counterWasm, { env: mockCounter.env })).instance;
 mockCounter.setInstance(counterInst);
-counterInst.exports.__volt_init(0);
+counterInst.exports.__numan_init(0);
 assert.equal(counterInst.exports.clamp_zero(-10), 0);
 assert.equal(counterInst.exports.clamp_zero(7), 7);
 mockCounter.resetSlotUpdates();
@@ -259,13 +258,13 @@ assert.equal(mockCounter.getSlotUpdates(), 3);
 console.log(`   OK: counter.wasm (${counterWasm.length} bytes)`);
 
 // 2. Todo v0.4 (enum/match, remaining(), transitive reactivity D9, history, invariants, free-list D4)
-console.log('2. Testing examples/todo.volt (enum/match, remaining(), Undo/Redo, free-list)...');
-const todoWasm = compileVolt(fs.readFileSync(path.join(ROOT, 'examples/todo.volt'), 'utf8'));
+console.log('2. Testing examples/todo.numan (enum/match, remaining(), Undo/Redo, free-list)...');
+const todoWasm = compileNuman(fs.readFileSync(path.join(ROOT, 'examples/todo.numan'), 'utf8'));
 assert.equal(WebAssembly.validate(todoWasm), true);
 const mockTodo = createMockEnv();
 const todoInst = (await WebAssembly.instantiate(todoWasm, { env: mockTodo.env })).instance;
 mockTodo.setInstance(todoInst);
-todoInst.exports.__volt_init(0);
+todoInst.exports.__numan_init(0);
 assert.equal(todoInst.exports.remaining(), 1); // 1 done, 1 active initially
 const todoFor = Array.from(mockTodo.slots.values()).find((s) => s.kind === 'for');
 assert.equal(todoFor.children.length, 2);
@@ -286,14 +285,14 @@ assert.equal(mockTodo.slots.get(1).value, 2); // Badge {remaining()} slot update
 console.log(`   OK: todo.wasm (${todoWasm.length} bytes)`);
 
 // 3. Cart + Invariant + Transactional Rollback (I1 + I14) + 10k panic stress test
-console.log('3. Testing examples/cart.volt (invariant + transactional rollback, 10k stress)...');
-const cartSrc = fs.readFileSync(path.join(ROOT, 'examples/cart.volt'), 'utf8');
-const cartWasm = compileVolt(cartSrc);
+console.log('3. Testing examples/cart.numan (invariant + transactional rollback, 10k stress)...');
+const cartSrc = fs.readFileSync(path.join(ROOT, 'examples/cart.numan'), 'utf8');
+const cartWasm = compileNuman(cartSrc);
 assert.equal(WebAssembly.validate(cartWasm), true);
 const mockCart = createMockEnv();
 const cartInst = (await WebAssembly.instantiate(cartWasm, { env: mockCart.env })).instance;
 mockCart.setInstance(cartInst);
-cartInst.exports.__volt_init(0);
+cartInst.exports.__numan_init(0);
 
 cartInst.exports.add_item(10);
 cartInst.exports.apply_coupon();
@@ -324,7 +323,7 @@ console.log(`   OK: cart.wasm (${cartWasm.length} bytes), 10k rollback stress ve
 
 // 4. Bounds check & div-by-zero checks (D5 + D7)
 console.log('4. Testing bounds checking (D5) & divide-by-zero checks (D7)...');
-const safetyWasm = compileVolt(`
+const safetyWasm = compileNuman(`
 state xs: List<i32> = [10, 20]
 fn bad_div(b: i32) -> i32 { return 10 / b }
 fn bad_idx(i: i32) -> i32 { return xs[i] }
@@ -333,7 +332,7 @@ view {}
 const mockSafety = createMockEnv();
 const safetyInst = (await WebAssembly.instantiate(safetyWasm, { env: mockSafety.env })).instance;
 mockSafety.setInstance(safetyInst);
-safetyInst.exports.__volt_init(0);
+safetyInst.exports.__numan_init(0);
 assert.equal(safetyInst.exports.bad_div(2), 5);
 assert.throws(() => safetyInst.exports.bad_div(0));
 assert.equal(mockSafety.getLastPanic().code, 2);
@@ -344,7 +343,7 @@ console.log('   OK: bounds & div0 traps verified with panic codes');
 
 // 5. Between-event two-semispace copying GC (I2) — 50,000 string allocations
 console.log('5. Testing between-event copying GC (50k string allocations)...');
-const gcWasm = compileVolt(`
+const gcWasm = compileNuman(`
 state s: str = "init"
 fn churn(n: str) { s = n + "!" }
 view { p { {s} } }
@@ -352,36 +351,36 @@ view { p { {s} } }
 const mockGc = createMockEnv();
 const gcInst = (await WebAssembly.instantiate(gcWasm, { env: mockGc.env })).instance;
 mockGc.setInstance(gcInst);
-gcInst.exports.__volt_init(0);
+gcInst.exports.__numan_init(0);
 let maxLiveAfterGc = 0;
 for (let i = 0; i < 50000; i++) {
   const ptr = mockGc.writeLenStr(`msg-${i}`);
   gcInst.exports.churn(ptr);
-  const used = gcInst.exports.__volt_get_heap_ptr() - gcInst.exports.__volt_get_from_base();
+  const used = gcInst.exports.__numan_get_heap_ptr() - gcInst.exports.__numan_get_from_base();
   if (used >= 16384) {
-    const live = gcInst.exports.__volt_gc();
+    const live = gcInst.exports.__numan_gc();
     if (live > maxLiveAfterGc) maxLiveAfterGc = live;
   }
 }
 assert.ok(maxLiveAfterGc < 256, `Expected live heap < 256 bytes after GC, got ${maxLiveAfterGc}`);
 console.log(`   OK: 50k string churn stayed flat (max live after GC = ${maxLiveAfterGc} bytes)`);
 
-// 6. volt break + volt replay (I15 + I6)
-console.log('6. Testing volt break & volt replay on examples/cart.volt...');
-const brk = await breakVolt(cartSrc, { iterations: 400, maxSteps: 10, seed: 42 });
-assert.equal(brk.broken, true, 'volt break must discover the cart invariant violation');
+// 6. numan break + numan replay (I15 + I6)
+console.log('6. Testing numan break & numan replay on examples/cart.numan...');
+const brk = await breakNuman(cartSrc, { iterations: 400, maxSteps: 10, seed: 42 });
+assert.equal(brk.broken, true, 'numan break must discover the cart invariant violation');
 assert.equal(brk.error.code, 3);
 assert.ok(brk.steps.length <= 4, `Expected shrunk sequence <= 4 steps, got ${brk.steps.length}`);
-const rep = await replayVolt(cartSrc, brk.replay);
+const rep = await replayNuman(cartSrc, brk.replay);
 assert.equal(rep.failed, true);
 assert.equal(rep.error.code, 3);
 console.log(`   OK: found & shrank to ${brk.steps.length} steps, replay reproduced failure`);
 
 // 7. Static type checker + non-exhaustive match + error codes
-console.log('7. Testing static type checker, V0xxx codes, and exhaustive match...');
-assert.throws(() => compileVolt('state x: i32 = true\nview {}'), /\[V0305\]/);
-assert.throws(() => compileVolt('state x: i32 = 0\nfn f() { x = true }\nview {}'), /\^/);
-assert.throws(() => compileVolt('enum E { A, B }\nstate e: E = E.A\nfn f() -> i32 { return match e { E.A => 1 } }\nview {}'), /\[V0315\]/);
+console.log('7. Testing static type checker, N0xxx codes, and exhaustive match...');
+assert.throws(() => compileNuman('state x: i32 = true\nview {}'), /\[N0305\]/);
+assert.throws(() => compileNuman('state x: i32 = 0\nfn f() { x = true }\nview {}'), /\^/);
+assert.throws(() => compileNuman('enum E { A, B }\nstate e: E = E.A\nfn f() -> i32 { return match e { E.A => 1 } }\nview {}'), /\[N0315\]/);
 console.log('   OK: error codes, carets, and exhaustive match verified');
 
 // 8. Compiler Fuzzer (200 random valid programs)
@@ -400,7 +399,7 @@ fn step(k: i32) {
 }
 view { p { {x} } }
 `;
-  const w = compileVolt(prog);
+  const w = compileNuman(prog);
   assert.equal(WebAssembly.validate(w), true, `Fuzz program ${i} produced invalid Wasm`);
 }
 console.log('   OK: 200/200 fuzzed programs passed WebAssembly.validate()');
@@ -434,13 +433,13 @@ for (let i = 0; i < 100000; i++) {
 }
 const vdomMs = performance.now() - t2;
 
-console.log(`   Volt Wasm (batched):      ${voltMs.toFixed(2)} ms | counter=${counterWasm.length}B, todo=${todoWasm.length}B, cart=${cartWasm.length}B`);
+console.log(`   NUMAN Wasm (batched):      ${voltMs.toFixed(2)} ms | counter=${counterWasm.length}B, todo=${todoWasm.length}B, cart=${cartWasm.length}B`);
 console.log(`   Plain JS (same batching): ${plainJsMs.toFixed(2)} ms`);
 console.log(`   Naive VDOM (no batching): ${vdomMs.toFixed(2)} ms`);
 
 // 10. Option<T>, Result<T, E>, style {}, extern fn, and multi-file import
 console.log('10. Testing Option<T>, Result<T, E>, style {}, extern fn, and imports...');
-const optResWasm = compileVolt(`
+const optResWasm = compileNuman(`
 extern fn host_double(x: i32) -> i32
 
 style {
@@ -486,7 +485,7 @@ const optInst = (await WebAssembly.instantiate(optResWasm, {
   extern: { host_double: (x) => x * 2 }
 })).instance;
 mockOpt.setInstance(optInst);
-optInst.exports.__volt_init(0);
+optInst.exports.__numan_init(0);
 assert.equal(mockOpt.styles.length, 1);
 assert.ok(mockOpt.styles[0].includes('.box { color: #38bdf8; }'));
 assert.equal(optInst.exports.eval_div(20, 4), 5);
@@ -499,12 +498,12 @@ const vfs = {
   '/app/ui.volt': 'component Tag(label: str) { span { {label} } }\nfn double(x: i32) -> i32 { return x * 2 }',
   '/app/main.volt': 'import { Tag, double } from "./ui.volt"\nstate n: i32 = 3\nfn run() -> i32 { return double(n) }\nview { Tag(label="hi") }'
 };
-const bundled = compileVoltProject('/app/main.volt', (p) => vfs[p], (from, rel) => '/app/' + rel.replace('./', ''));
+const bundled = compileNumanProject('/app/main.volt', (p) => vfs[p], (from, rel) => '/app/' + rel.replace('./', ''));
 assert.equal(WebAssembly.validate(bundled.wasm), true);
 const mockBundled = createMockEnv();
 const bundledInst = (await WebAssembly.instantiate(bundled.wasm, { env: mockBundled.env })).instance;
 mockBundled.setInstance(bundledInst);
-bundledInst.exports.__volt_init(0);
+bundledInst.exports.__numan_init(0);
 assert.equal(bundledInst.exports.run(), 6);
 console.log('   OK: Option, Result, style, extern fn, and multi-file import verified');
 
@@ -523,29 +522,29 @@ test "msg interpolates" {
 }
 view { p { {msg()} } }
 `;
-const interpMeta = compileVoltProject('/virtual/interp.volt', () => interpSrc, (f, r) => r);
+const interpMeta = compileNumanProject('/virtual/interp.volt', () => interpSrc, (f, r) => r);
 assert.equal(WebAssembly.validate(interpMeta.wasm), true);
 assert.equal(interpMeta.ir.persists[0].key, 'saved_n');
 assert.equal(interpMeta.ir.agentActions[0].fnName, 'inc');
 const mockInterp = createMockEnv();
 const interpInst = (await WebAssembly.instantiate(interpMeta.wasm, { env: mockInterp.env })).instance;
 mockInterp.setInstance(interpInst);
-interpInst.exports.__volt_init(0);
-interpInst.exports.__volt_test_0();
+interpInst.exports.__numan_init(0);
+interpInst.exports.__numan_test_0();
 const msgPtr = interpInst.exports.msg();
 const mLen = new DataView(interpInst.exports.memory.buffer).getInt32(msgPtr, true);
 assert.equal(new TextDecoder().decode(new Uint8Array(interpInst.exports.memory.buffer, msgPtr + 4, mLen)), 'n=42, flag=true');
 
-assert.throws(() => compileVolt('budget { wasm_size: 10 B }\nstate x: i32 = 1\nview {}'), /\[V0501\]/);
+assert.throws(() => compileNuman('budget { wasm_size: 10 B }\nstate x: i32 = 1\nview {}'), /\[N0501\]/);
 console.log('   OK: string interpolation, budget, inline tests, persist & agent metadata verified');
 
 // 12. worker fn purity enforcement & spawn execution
 console.log('12. Testing worker fn purity & spawn...');
 assert.throws(
-  () => compileVolt('state x: i32 = 0\nworker fn bad() -> i32 { return x }\nview {}'),
-  /\[V0390\]/
+  () => compileNuman('state x: i32 = 0\nworker fn bad() -> i32 { return x }\nview {}'),
+  /\[N0390\]/
 );
-const workerWasm = compileVolt(`
+const workerWasm = compileNuman(`
 state res: i32 = 0
 worker fn sum_to(n: i32) -> i32 {
   let i: i32 = 0
@@ -570,7 +569,7 @@ mockWorker.env.spawn_worker_1 = (wIdx, arg0, cbIdx) => {
 };
 const workerInst = (await WebAssembly.instantiate(workerWasm, { env: mockWorker.env })).instance;
 mockWorker.setInstance(workerInst);
-workerInst.exports.__volt_init(0);
+workerInst.exports.__numan_init(0);
 workerInst.exports.run_worker();
 assert.equal(spawnedResult, 45);
 assert.equal(mockWorker.slots.get(0).value, 45);
@@ -578,7 +577,7 @@ console.log('   OK: worker fn purity & spawn execution verified');
 
 // 13. Keyed `for ... key` row reuse & compile-time a11y warnings
 console.log('13. Testing keyed `for` row reuse & a11y warnings...');
-const keyedWasm = compileVolt(`
+const keyedWasm = compileNuman(`
 struct Item { id: i32, name: str }
 state list: List<Item> = [Item { id: 1, name: "A" }, Item { id: 2, name: "B" }]
 fn add_c() { list.push(Item { id: 3, name: "C" }) }
@@ -595,7 +594,7 @@ assert.equal(WebAssembly.validate(keyedWasm), true);
 const mockKeyed = createMockEnv();
 const keyedInst = (await WebAssembly.instantiate(keyedWasm, { env: mockKeyed.env })).instance;
 mockKeyed.setInstance(keyedInst);
-keyedInst.exports.__volt_init(0);
+keyedInst.exports.__numan_init(0);
 assert.equal(mockKeyed.getKeyedNewRows(), 2); // initial 2 rows
 mockKeyed.resetKeyedNewRows();
 keyedInst.exports.add_c();
@@ -604,7 +603,7 @@ mockKeyed.resetKeyedNewRows();
 keyedInst.exports.del_first();
 assert.equal(mockKeyed.getKeyedNewRows(), 0); // 0 new rows created on removal!
 
-const a11yIr = analyzeVolt(`
+const a11yIr = analyzeNuman(`
 view {
   img(src="a.png")
   button()
@@ -617,7 +616,7 @@ console.log('   OK: keyed `for` row reuse (1 new on push, 0 on remove) & a11y wa
 
 // 14. Map<K, V>, persist roundtrip, math builtins, and timers
 console.log('14. Testing Map<K, V>, persist roundtrip, math builtins, and timers...');
-const mapWasm = compileVolt(`
+const mapWasm = compileNuman(`
 state scores: Map<str, i32> = {}
 state hits: i32 = 0
 persist hits as "hits_key" version 1
@@ -652,7 +651,7 @@ assert.equal(WebAssembly.validate(mapWasm), true);
 const mockMap = createMockEnv();
 const mapInst = (await WebAssembly.instantiate(mapWasm, { env: mockMap.env })).instance;
 mockMap.setInstance(mapInst);
-mapInst.exports.__volt_init(0);
+mapInst.exports.__numan_init(0);
 
 mapInst.exports.set_score(mockMap.writeLenStr('alice'), 100);
 mapInst.exports.set_score(mockMap.writeLenStr('bob'), 250);
@@ -667,7 +666,7 @@ mapInst.exports.bump();
 assert.equal(mockMap.persistStore['hits_key'], 1);
 const mapInst2 = (await WebAssembly.instantiate(mapWasm, { env: mockMap.env })).instance;
 mockMap.setInstance(mapInst2);
-mapInst2.exports.__volt_init(0);
+mapInst2.exports.__numan_init(0);
 assert.equal(mockMap.slots.get(0).value, 1);
 
 // Timer scheduling
@@ -676,8 +675,8 @@ assert.equal(mockMap.scheduledTimers.length, 1);
 assert.equal(mockMap.scheduledTimers[0].ms, 50);
 console.log('   OK: Map<str,i32>, persist roundtrip, math builtins, and timers verified');
 
-// 15. fetch_text async Result<str,str> & volt break --network chaos
-console.log('15. Testing fetch_text & volt break --network chaos...');
+// 15. fetch_text async Result<str,str> & numan break --network chaos
+console.log('15. Testing fetch_text & numan break --network chaos...');
 const chaosSrc = `
 state status: str = "idle"
 state ok_count: i32 = 0
@@ -700,14 +699,14 @@ fn on_data(res: Result<str, str>) {
 
 view { p { {status} } }
 `;
-const chaosRes = await breakVolt(chaosSrc, { iterations: 50, maxSteps: 4, seed: 7, networkChaos: true });
+const chaosRes = await breakNuman(chaosSrc, { iterations: 50, maxSteps: 4, seed: 7, networkChaos: true });
 assert.equal(chaosRes.broken, true, 'networkChaos must trigger the HTTP 503 invariant failure');
 assert.equal(chaosRes.error.code, 3);
 console.log('   OK: fetch_text & --network chaos caught async failure');
 
 // 16. Nested `for` in view, stateful components, and hash routing
 console.log('16. Testing nested `for`, stateful components, and routing...');
-const advWasm = compileVolt(`
+const advWasm = compileNuman(`
 state grid: List<List<i32>> = []
 fn init_grid() {
   let r1: List<i32> = [1, 2]
@@ -745,7 +744,7 @@ assert.equal(WebAssembly.validate(advWasm), true);
 const mockAdv = createMockEnv();
 const advInst = (await WebAssembly.instantiate(advWasm, { env: mockAdv.env })).instance;
 mockAdv.setInstance(advInst);
-advInst.exports.__volt_init(0);
+advInst.exports.__numan_init(0);
 
 // Route check
 assert.equal(mockAdv.slots.get(0).value, '/');
@@ -768,8 +767,8 @@ console.log('   OK: nested `for`, isolated stateful components, and routing veri
 
 // 17. I20 `whyReplay` trace + I8 hardened bridge capability & XSS checks
 console.log('17. Testing I20 `whyReplay` & I8 hardened bridge policy...');
-const cartSrcForWhy = fs.readFileSync(path.join(ROOT, 'examples/cart.volt'), 'utf8');
-const cartBreakRes = await breakVolt(cartSrcForWhy, { iterations: 400, maxSteps: 6, seed: 42 });
+const cartSrcForWhy = fs.readFileSync(path.join(ROOT, 'examples/cart.numan'), 'utf8');
+const cartBreakRes = await breakNuman(cartSrcForWhy, { iterations: 400, maxSteps: 6, seed: 42 });
 assert.equal(cartBreakRes.broken, true);
 const whyTrace = await whyReplay(cartSrcForWhy, cartBreakRes.replay, 'total');
 assert.equal(whyTrace.stateName, 'total');
@@ -806,7 +805,7 @@ globalThis.fetch = async () => { fetchCalled++; return { ok: true, text: async (
 
 try {
   // 17a. Verify `allow: "storage"` blocks unauthorized network fetch without calling global fetch
-  const netWasm = compileVolt(`
+  const netWasm = compileNuman(`
   state msg: str = "init"
   fn do_fetch() {
     fetch_text("https://evil.example.com/steal", on_done)
@@ -820,14 +819,14 @@ try {
   view { p { {msg} } }
   `);
   const netRoot = makeFakeEl('div');
-  const netApp = await mountVoltBytes(netWasm, netRoot, { allow: 'storage' });
+  const netApp = await mountNumanBytes(netWasm, netRoot, { allow: 'storage' });
   netApp.runTransaction('do_fetch', () => netApp.exports.do_fetch(), []);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(fetchCalled, 0, 'Unauthorized network host must not invoke fetch()');
   assert.ok(netRoot.children[0].children[0].nodeValue.includes('Security policy blocked'));
 
   // 17b. Verify `<script>` element & `javascript:` style URL are blocked
-  const xssWasm = compileVolt(`
+  const xssWasm = compileNuman(`
   style { .box { position: fixed; } }
   state href: str = "https://volt.dev"
   fn inject_js() { href = "javascript:alert(1)" }
@@ -835,7 +834,7 @@ try {
   `);
   const xssRoot = makeFakeEl('div');
   let panicMsg = '';
-  const xssApp = await mountVoltBytes(xssWasm, xssRoot, { onPanic: (e) => { panicMsg = e.message; } });
+  const xssApp = await mountNumanBytes(xssWasm, xssRoot, { onPanic: (e) => { panicMsg = e.message; } });
   const styleNode = xssRoot.children.find((c) => c.tagName === 'STYLE');
   assert.ok(styleNode && !/position\s*:\s*fixed/i.test(styleNode.textContent), 'position: fixed must be neutralized');
   const resXss = xssApp.runTransaction('inject_js', () => xssApp.exports.inject_js(), []);
@@ -849,7 +848,7 @@ console.log('   OK: I20 `whyReplay` & I8 hardened bridge policy verified');
 
 // 18. I18 WebMCP agent action schemas (`confirm`) & H6 TypeScript `.d.ts` declarations
 console.log('18. Testing I18 WebMCP `confirm` schemas & H6 `.d.ts` generation...');
-const mcpIr = analyzeVolt(`
+const mcpIr = analyzeNuman(`
 state total: i32 = 0
 fn add_item(price: i32) { total = total + price }
 fn clear_cart() { total = 0 }
@@ -872,21 +871,21 @@ assert.equal(mcpTools[1].requiresConfirmation, true);
 const dts = generateTypeDeclarations(mcpIr, 'volt-shop');
 assert.match(dts, /add_item\(price: number\): void;/);
 assert.match(dts, /clear_cart\(\): void;/);
-assert.match(dts, /'volt-shop': VoltWidget;/);
+assert.match(dts, /'volt-shop': NumanWidget;/);
 console.log('   OK: I18 WebMCP `confirm` schemas & H6 `.d.ts` declarations verified');
 
 // 19. I10 `migrate` blocks & versioned storage upgrade
 console.log('19. Testing I10 `migrate` blocks & versioned storage upgrade...');
 assert.throws(
-  () => compileVolt(`
+  () => compileNuman(`
   state score: i32 = 0
   persist score as "score_k" version 2
   view { p { {score} } }
   `),
-  /\[V0405\]/
+  /\[N0405\]/
 );
 
-const migWasm = compileVolt(`
+const migWasm = compileNuman(`
 state score: i32 = 0
 persist score as "score_k" version 2
 migrate score 1 -> 2 {
@@ -910,19 +909,19 @@ globalThis.document = {
   createComment: (t) => ({ nodeValue: t })
 };
 try {
-  const storage = { 'volt:score_k': '7', 'volt:score_k:v': '1' };
+  const storage = { 'numan:score_k': '7', 'numan:score_k:v': '1' };
   const migRoot = globalThis.document.createElement('div');
-  await mountVoltBytes(migWasm, migRoot, { storage });
+  await mountNumanBytes(migWasm, migRoot, { storage });
   assert.equal(migRoot.children[0].children[0].nodeValue, '70');
-  assert.equal(storage['volt:score_k'], '70');
-  assert.equal(storage['volt:score_k:v'], '2');
+  assert.equal(storage['numan:score_k'], '70');
+  assert.equal(storage['numan:score_k:v'], '2');
 } finally {
   globalThis.document = prevDocMig;
 }
-console.log('   OK: I10 `migrate` v1 -> v2 upgrade & V0405 check verified');
+console.log('   OK: I10 `migrate` v1 -> v2 upgrade & N0405 check verified');
 
 // 20. D3 Volt LSP (diagnostics, completion, definition, hover)
-console.log('20. Testing D3 `volt-lsp` JSON-RPC handlers...');
+console.log('20. Testing D3 `numan-lsp` JSON-RPC handlers...');
 const lspEvents = [];
 const lsp = createLspSession((msg) => lspEvents.push(msg));
 const initResp = lsp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
@@ -974,11 +973,11 @@ lsp.handleMessage({
 });
 assert.equal(lspEvents.at(-1).params.diagnostics.length, 1);
 assert.equal(lspEvents.at(-1).params.diagnostics[0].severity, 1);
-console.log('   OK: D3 `volt-lsp` diagnostics, completion, definition, and hover verified');
+console.log('   OK: D3 `numan-lsp` diagnostics, completion, definition, and hover verified');
 
 // 21. I17 Native `preview fn(...)` expression inside `.volt`
 console.log('21. Testing I17 native `preview fn(...)` expression...');
-const prevWasm = compileVolt(`
+const prevWasm = compileNuman(`
 state balance: i32 = 10
 state can_sub_5: bool = false
 state can_sub_20: bool = false
@@ -999,15 +998,15 @@ assert.equal(WebAssembly.validate(prevWasm), true);
 const mockPrev = createMockEnv();
 const prevInst = (await WebAssembly.instantiate(prevWasm, { env: mockPrev.env })).instance;
 mockPrev.setInstance(prevInst);
-prevInst.exports.__volt_init(0);
+prevInst.exports.__numan_init(0);
 const initSlotUpdates = mockPrev.getSlotUpdates();
 prevInst.exports.check_both();
 assert.equal(mockPrev.slots.get(0).value, 10);
 assert.equal(mockPrev.getSlotUpdates(), initSlotUpdates, 'preview must not flush DOM slots');
 
 // Read can_sub_5 and can_sub_20 via globals buffer
-prevInst.exports.__volt_save_globals();
-const prevBuf = prevInst.exports.__volt_get_globals_buf();
+prevInst.exports.__numan_save_globals();
+const prevBuf = prevInst.exports.__numan_get_globals_buf();
 const prevDv = new DataView(prevInst.exports.memory.buffer);
 assert.equal(prevDv.getInt32(prevBuf + 0, true), 10); // balance untouched
 assert.equal(prevDv.getInt32(prevBuf + 8, true), 1);  // can_sub_5 == true
@@ -1025,18 +1024,18 @@ const renameResp = lsp.handleMessage({
 // docUri currently has 'state x: i32 = "bad"\nview { p { {x} } }'
 assert.ok(renameResp.result.changes[docUri].length >= 2);
 
-const counterSrc22 = fs.readFileSync(path.join(ROOT, 'examples/counter.volt'), 'utf8');
-const counterWasm22 = compileVolt(counterSrc22);
-const preHtml = await prerenderVoltHtml(counterWasm22);
+const counterSrc22 = fs.readFileSync(path.join(ROOT, 'examples/counter.numan'), 'utf8');
+const counterWasm22 = compileNuman(counterSrc22);
+const preHtml = await prerenderNumanHtml(counterWasm22);
 assert.match(preHtml, /<button[^>]*>\+<\/button>/);
 
-const benchSrc22 = fs.readFileSync(path.join(ROOT, 'examples/js-framework-bench.volt'), 'utf8');
-const benchWasm22 = compileVolt(benchSrc22);
+const benchSrc22 = fs.readFileSync(path.join(ROOT, 'examples/js-framework-bench.numan'), 'utf8');
+const benchWasm22 = compileNuman(benchSrc22);
 assert.equal(WebAssembly.validate(benchWasm22), true);
 const mockBench22 = createMockEnv();
 const benchInst22 = (await WebAssembly.instantiate(benchWasm22, { env: mockBench22.env })).instance;
 mockBench22.setInstance(benchInst22);
-benchInst22.exports.__volt_init(0);
+benchInst22.exports.__numan_init(0);
 benchInst22.exports.create_1000();
 assert.equal(mockBench22.getKeyedNewRows(), 1000);
 console.log('   OK: D3 LSP rename, I7 pre-render HTML, & js-framework-bench (1,000 rows) verified');
@@ -1057,10 +1056,10 @@ view {
   }
 }
 `;
-const sharedIr23 = analyzeVolt(sharedSrc23);
+const sharedIr23 = analyzeNuman(sharedSrc23);
 assert.equal(sharedIr23.states.get('count').isShared, true);
 assert.equal(sharedIr23.states.get('label').isShared, false);
-const sharedWasm23 = compileVolt(sharedSrc23);
+const sharedWasm23 = compileNuman(sharedSrc23);
 assert.equal(WebAssembly.validate(sharedWasm23), true);
 
 const prevDoc23 = globalThis.document;
@@ -1078,11 +1077,11 @@ globalThis.document = {
 };
 try {
   const root23 = globalThis.document.createElement('div');
-  const app23 = await mountVoltBytes(sharedWasm23, root23, { clientId: 'c1' });
+  const app23 = await mountNumanBytes(sharedWasm23, root23, { clientId: 'c1' });
   // Verify I3 binary command buffer is active and updates DOM
   const tx = app23.dispatchShared('add', 5);
   assert.equal(tx.ok, true);
-  assert.equal(app23.exports.__volt_get_cmd_len(), 0, 'cmd buffer must be flushed & reset after transaction');
+  assert.equal(app23.exports.__numan_get_cmd_len(), 0, 'cmd buffer must be flushed & reset after transaction');
   assert.equal(root23.children[0].children[0].children[0].nodeValue, '5');
   assert.equal(root23.children[0].children[1].children[0].nodeValue, 'count=5');
 
@@ -1128,10 +1127,10 @@ const plugin = numanPlugin();
 const watchedFiles = [];
 const transformed = plugin.transform.call(
   { addWatchFile: (f) => watchedFiles.push(f) },
-  fs.readFileSync(path.join(ROOT, 'examples/counter.volt'), 'utf8'),
-  path.join(ROOT, 'examples/counter.volt')
+  fs.readFileSync(path.join(ROOT, 'examples/counter.numan'), 'utf8'),
+  path.join(ROOT, 'examples/counter.numan')
 );
-assert.ok(transformed.code.includes("numan-lang/runtime/volt-bridge.mjs"));
+assert.ok(transformed.code.includes("numan-lang/runtime/numan-bridge.mjs"));
 assert.ok(transformed.code.includes('mountNumanBytes'));
 let hmrSent = null;
 const hmrRes = plugin.handleHotUpdate({ file: 'App.numan', server: { ws: { send: (m) => { hmrSent = m; } } } });
@@ -1151,13 +1150,13 @@ globalThis.document = {
 try {
   // Blocked tags
   for (const tag of ['iframe', 'meta', 'template', 'foreignobject']) {
-    const w = compileVolt(`view { ${tag} { "x" } }`);
+    const w = compileNuman(`view { ${tag} { "x" } }`);
     let threw = false;
     try { await mountNumanBytes(w, globalThis.document.createElement('div')); } catch (e) { threw = /blocked unsafe element/i.test(e.message); }
     assert.equal(threw, true, `Expected <${tag}> to be blocked`);
   }
   // Control-char obfuscated javascript: URL & data:text/html & srcdoc & xlink:href
-  const obfWasm = compileVolt(`
+  const obfWasm = compileNuman(`
     state hrefVal: str = "java\tscript:alert(1)"
     view { a(href={hrefVal}) { "x" } }
   `);
@@ -1165,17 +1164,17 @@ try {
   try { await mountNumanBytes(obfWasm, globalThis.document.createElement('div')); } catch (e) { threwObf = /javascript: URL/i.test(e.message); }
   assert.equal(threwObf, true, 'Obfuscated java\\tscript: URL must be blocked');
 
-  const dataWasm = compileVolt(`view { a(href="data:text/html,<script>1</script>") { "x" } }`);
+  const dataWasm = compileNuman(`view { a(href="data:text/html,<script>1</script>") { "x" } }`);
   let threwData = false;
   try { await mountNumanBytes(dataWasm, globalThis.document.createElement('div')); } catch (e) { threwData = /data:text\/html/i.test(e.message); }
   assert.equal(threwData, true, 'data:text/html URL must be blocked');
 
-  const srcdocWasm = compileVolt(`view { div(srcdoc="<b>x</b>") { "x" } }`);
+  const srcdocWasm = compileNuman(`view { div(srcdoc="<b>x</b>") { "x" } }`);
   let threwSrcdoc = false;
   try { await mountNumanBytes(srcdocWasm, globalThis.document.createElement('div')); } catch (e) { threwSrcdoc = /srcdoc/i.test(e.message); }
   assert.equal(threwSrcdoc, true, 'srcdoc attribute must be blocked');
 
-  const styleImportWasm = compileVolt(`style { @import url("https://evil.example/a.css"); }\nview { p { "ok" } }`);
+  const styleImportWasm = compileNuman(`style { @import url("https://evil.example/a.css"); }\nview { p { "ok" } }`);
   let threwStyle = false;
   try { await mountNumanBytes(styleImportWasm, globalThis.document.createElement('div')); } catch (e) { threwStyle = /Security policy blocked/i.test(e.message); }
   assert.equal(threwStyle, true, '@import in style must be blocked');
@@ -1227,7 +1226,7 @@ const mapWasm27 = compileNuman(mapSrc27);
 const mockMap27 = createMockEnv();
 const mapInst27 = (await WebAssembly.instantiate(mapWasm27, { env: mockMap27.env })).instance;
 mockMap27.setInstance(mapInst27);
-mapInst27.exports.__volt_init(0);
+mapInst27.exports.__numan_init(0);
 for (let i = 0; i < 60; i++) {
   mapInst27.exports.putStr(mockMap27.writeLenStr(`key-${i}`), i * 10);
   mapInst27.exports.putInt(i, i * 3 + 1);
@@ -1239,7 +1238,7 @@ mapInst27.exports.putStr(mockMap27.writeLenStr('key-25'), 999);
 assert.equal(mapInst27.exports.strLen(), 60);
 assert.equal(mapInst27.exports.getStr(mockMap27.writeLenStr('key-25')), 999);
 // Force GC and verify all 60 entries survive!
-mapInst27.exports.__volt_gc();
+mapInst27.exports.__numan_gc();
 for (let i = 0; i < 60; i++) {
   const expected = i === 25 ? 999 : i * 10;
   assert.equal(mapInst27.exports.getStr(mockMap27.writeLenStr(`key-${i}`)), expected, `key-${i} mismatch after GC`);
@@ -1269,19 +1268,19 @@ view { p { {items.len()} } }
 const mockBigGc = createMockEnv();
 const bigInst = (await WebAssembly.instantiate(bigGcWasm, { env: mockBigGc.env })).instance;
 mockBigGc.setInstance(bigInst);
-bigInst.exports.__volt_init(0);
+bigInst.exports.__numan_init(0);
 bigInst.exports.fillBig(20000); // > 80 KB in a single event!
 assert.equal(bigInst.exports.count(), 20000);
-const liveAfterBig = bigInst.exports.__volt_gc();
+const liveAfterBig = bigInst.exports.__numan_gc();
 assert.ok(liveAfterBig >= 80000, `Expected live >= 80000, got ${liveAfterBig}`);
-assert.ok(bigInst.exports.__volt_get_semi_size() > 32768, 'semiSize must grow dynamically');
+assert.ok(bigInst.exports.__numan_get_semi_size() > 32768, 'semiSize must grow dynamically');
 assert.equal(bigInst.exports.at(0), 0);
 assert.equal(bigInst.exports.at(19999), 19999);
 // Run another GC and confirm stability
-bigInst.exports.__volt_gc();
+bigInst.exports.__numan_gc();
 assert.equal(bigInst.exports.count(), 20000);
 assert.equal(bigInst.exports.at(12345), 12345);
-console.log(`   OK: dynamic disjoint GC survived 20k-item single-event alloc (live=${liveAfterBig}B, semi=${bigInst.exports.__volt_get_semi_size()}B)`);
+console.log(`   OK: dynamic disjoint GC survived 20k-item single-event alloc (live=${liveAfterBig}B, semi=${bigInst.exports.__numan_get_semi_size()}B)`);
 
 // 29. Closures / Lambdas on List<T> (.map, .filter, .any, .all, .count, .find)
 console.log('29. Testing closures/lambdas on List<T>...');
@@ -1310,7 +1309,7 @@ view { p { {threshold} } }
 const mockLam = createMockEnv();
 const lamInst = (await WebAssembly.instantiate(lambdaWasm, { env: mockLam.env })).instance;
 mockLam.setInstance(lamInst);
-lamInst.exports.__volt_init(0);
+lamInst.exports.__numan_init(0);
 assert.equal(lamInst.exports.mappedSum(10), 150);
 assert.equal(lamInst.exports.filteredLen(), 3);
 assert.equal(lamInst.exports.hasGreater(4), 1);
@@ -1348,27 +1347,27 @@ mockAsync.env.fetch_text_cb = (urlPtr, fnIdx) => {
 const asyncInst = (await WebAssembly.instantiate(asyncWasm, { env: mockAsync.env })).instance;
 asyncInstRef = asyncInst;
 mockAsync.setInstance(asyncInst);
-asyncInst.exports.__volt_init(0);
+asyncInst.exports.__numan_init(0);
 asyncInst.exports.loadData(5);
 assert.equal(asyncFetches.length, 1);
 assert.equal(asyncFetches[0].url, '/api/data');
 // Deliver Ok("done") to synthesized continuation
-const okResPtr = asyncInst.exports.__volt_alloc(16);
+const okResPtr = asyncInst.exports.__numan_alloc(16);
 const dv30 = new DataView(asyncInst.exports.memory.buffer);
 dv30.setInt32(okResPtr, 0, true);
 dv30.setInt32(okResPtr + 8, mockAsync.writeLenStr('done'), true);
 asyncInst.exports[`__fn_${asyncFetches[0].fnIdx}`](okResPtr);
-assert.equal(asyncInst.exports.__volt_get_globals_size() > 0, true);
-// Verify await outside async fn fails with V0395
+assert.equal(asyncInst.exports.__numan_get_globals_size() > 0, true);
+// Verify await outside async fn fails with N0395
 let badAsyncErr = null;
 try {
   analyzeNuman(`fn bad() { let r = await fetch_text("/x") }\nview { p { "x" } }`);
 } catch (e) { badAsyncErr = e; }
-assert.equal(badAsyncErr?.code, 'V0395');
-console.log('   OK: transactional async fn / await fetch_text & V0395 verified');
+assert.equal(badAsyncErr?.code, 'N0395');
+console.log('   OK: transactional async fn / await fetch_text & N0395 verified');
 
 // 31. Bounded Recursive Components
-console.log('31. Testing bounded recursive components & V0380...');
+console.log('31. Testing bounded recursive components & N0380...');
 const recSrc = `
 state showMore: bool = true
 component Node(label: str) {
@@ -1381,15 +1380,15 @@ component Node(label: str) {
 }
 view { Node(label="root", max_depth=3) }
 `;
-const recHtml = await prerenderVoltHtml(compileNuman(recSrc));
+const recHtml = await prerenderNumanHtml(compileNuman(recSrc));
 assert.equal((recHtml.match(/child/g) || []).length, 2, `Expected 2 bounded child nodes, got: ${recHtml}`);
-// Unguarded recursion must still fail with V0380
+// Unguarded recursion must still fail with N0380
 let recErr = null;
 try {
   analyzeNuman(`component Loop(n: str) { Loop(n=n) }\nview { Loop(n="x") }`);
 } catch (e) { recErr = e; }
-assert.equal(recErr?.code, 'V0380');
-console.log('   OK: bounded recursive components & unguarded V0380 verified');
+assert.equal(recErr?.code, 'N0380');
+console.log('   OK: bounded recursive components & unguarded N0380 verified');
 
 // 32. Canonical `numan` API aliases & tree-shaken counter size
 console.log('32. Testing canonical `numan` aliases & small non-Map wasm size...');
@@ -1469,9 +1468,9 @@ mock34.env.fetch_text_cb = (urlPtr, fnIdx) => {
 const inst34 = (await WebAssembly.instantiate(multiAsyncWasm, { env: mock34.env })).instance;
 inst34Ref = inst34;
 mock34.setInstance(inst34);
-inst34.exports.__volt_init(0);
+inst34.exports.__numan_init(0);
 const deliverOk34 = (req, text) => {
-  const resPtr = inst34.exports.__volt_alloc(16);
+  const resPtr = inst34.exports.__numan_alloc(16);
   new DataView(inst34.exports.memory.buffer).setInt32(resPtr, 0, true);
   new DataView(inst34.exports.memory.buffer).setInt32(resPtr + 8, mock34.writeLenStr(text), true);
   inst34.exports[`__fn_${req.fnIdx}`](resPtr);
@@ -1529,7 +1528,7 @@ view { p { {total} } }
 const mock35 = createMockEnv();
 const inst35 = (await WebAssembly.instantiate(fcWasm, { env: mock35.env })).instance;
 mock35.setInstance(inst35);
-inst35.exports.__volt_init(0);
+inst35.exports.__numan_init(0);
 inst35.exports.run();
 assert.equal(inst35.exports.getTotal(), 20 + 15 + 13);
 console.log('   OK: first-class functions & lambdas (call_indirect) verified');
@@ -1553,10 +1552,10 @@ view { p { {last} } }
 const mock36 = createMockEnv();
 const inst36 = (await WebAssembly.instantiate(spWasm, { env: mock36.env })).instance;
 mock36.setInstance(inst36);
-inst36.exports.__volt_init(0);
+inst36.exports.__numan_init(0);
 const keepLen = inst36.exports.loopChurn(30000);
 assert.equal(keepLen, 6, 'Active str local across safepoint GC must stay intact');
-const liveSp = inst36.exports.__volt_get_heap_ptr() - inst36.exports.__volt_get_from_base();
+const liveSp = inst36.exports.__numan_get_heap_ptr() - inst36.exports.__numan_get_from_base();
 assert.ok(liveSp < 32768, `Expected intra-event GC safepoints to keep heap < 32 KB, got ${liveSp} bytes`);
 console.log(`   OK: intra-event GC safepoints kept 30k-iter loop heap at ${liveSp} bytes`);
 
@@ -1606,17 +1605,17 @@ try {
   assert.equal(sharedStorage37['wA:score'], '99');
   assert.equal(sharedStorage37['wB:score'], undefined);
 
-  // 4) __volt_alloc integer overflow / negative size guard
+  // 4) __numan_alloc integer overflow / negative size guard
   const allocTestInst = (await WebAssembly.instantiate(compileNuman(`state x: i32 = 0\nview { p { {x} } }`), {
     env: new Proxy({}, { get: () => () => 0 })
   })).instance;
-  allocTestInst.exports.__volt_init(0);
+  allocTestInst.exports.__numan_init(0);
   let trappedNeg = false;
-  try { allocTestInst.exports.__volt_alloc(-1); } catch { trappedNeg = true; }
-  assert.equal(trappedNeg, true, '__volt_alloc(-1) must trap');
+  try { allocTestInst.exports.__numan_alloc(-1); } catch { trappedNeg = true; }
+  assert.equal(trappedNeg, true, '__numan_alloc(-1) must trap');
   let trappedHuge = false;
-  try { allocTestInst.exports.__volt_alloc(0x7fffffff); } catch { trappedHuge = true; }
-  assert.equal(trappedHuge, true, '__volt_alloc(0x7fffffff) must trap');
+  try { allocTestInst.exports.__numan_alloc(0x7fffffff); } catch { trappedHuge = true; }
+  assert.equal(trappedHuge, true, '__numan_alloc(0x7fffffff) must trap');
 } finally {
   globalThis.document = prevDoc37;
 }
